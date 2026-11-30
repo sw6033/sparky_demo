@@ -87,9 +87,20 @@ def stream_turn(user_text: str, turn_ctx: dict) -> Iterator[tuple]:
         yield ("done", reply, meta, {"source": "offline_fallback", "ttft_ms": 0.0, "brain_ms": diagnostics.elapsed(started)})
         return
 
+    mem_ctx = turn_ctx["memory"]
+    compact_memory = (
+        {
+            "child_name": mem_ctx.get("child_name"),
+            "core_profile": mem_ctx.get("core_profile", []),
+            "active_threads": mem_ctx.get("active_threads", []),
+            "recent_episodes": mem_ctx.get("recent_episodes", []),
+        }
+        if isinstance(mem_ctx, dict) and "core_profile" in mem_ctx
+        else mem_ctx
+    )
     user_payload = {
         "child_utterance": user_text,
-        "memory": turn_ctx["memory"],
+        "memory": compact_memory,
         "recent_turns": turn_ctx["recent_turns"],
         "previous_reply_delivery": turn_ctx["last_reply_delivery"].get("delivery", "complete"),
         "session_focus": turn_ctx["focus"],

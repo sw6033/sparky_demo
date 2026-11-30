@@ -656,6 +656,190 @@
         "Does Sparky genuinely tell an engaging multi-sentence dragon story (instead of brushing off the request in 1 sentence)?",
         "Does Sparky completely avoid hijacking the dragon story request to teach a Chinese lesson or self-introduction?"
       ]
+    },
+    {
+      "id": "immersion-dora-three-way-loop",
+      "mode": "offline",
+      "name": "团团",
+      "preset": "immersion_toddler",
+      "steps": [
+        {
+          "op": "turn",
+          "signal": "silence_timeout",
+          "checks": [
+            ["core_mode", "eq", "audio_immersion"],
+            ["invariants.voice_clean", "eq", true],
+            ["invariants.screenless_no_cards", "eq", true],
+            ["invariants.pure_zh_motherese", "eq", true],
+            ["invariants.has_sfx", "eq", true],
+            ["card_words", "eq", []],
+            ["stages.voc_dog", "eq", "exposed"],
+            ["reply", "none_text", ["没有听清", "再说一次"]]
+          ]
+        },
+        {"op": "delivery", "status": "complete"},
+        {
+          "op": "turn",
+          "signal": "babble",
+          "checks": [
+            ["invariants.voice_clean", "eq", true],
+            ["invariants.pure_zh_motherese", "eq", true],
+            ["invariants.has_sfx", "eq", true],
+            ["stages.voc_dog", "eq", "scaffolded"],
+            ["reply", "none_text", ["没有听清", "再说一次"]]
+          ]
+        },
+        {
+          "op": "turn",
+          "user": "狗狗！",
+          "checks": [
+            ["invariants.voice_clean", "eq", true],
+            ["invariants.pure_zh_motherese", "eq", true],
+            ["invariants.screenless_no_cards", "eq", true],
+            ["stages.voc_dog", "in", ["practiced", "mastered"]]
+          ]
+        }
+      ],
+      "review": [
+        "Does Sparky cheerily self-reveal on 3s silence and warmly celebrate baby babble without ever saying 'didn't catch that'?"
+      ]
+    },
+    {
+      "id": "immersion-to-bridge-core-switch",
+      "mode": "offline",
+      "name": "Tuan",
+      "preset": "immersion_toddler",
+      "steps": [
+        {
+          "op": "turn",
+          "user": "汪汪",
+          "checks": [
+            ["core_mode", "eq", "audio_immersion"],
+            ["stages.voc_dog", "eq", "scaffolded"],
+            ["card_words", "eq", []]
+          ]
+        },
+        {
+          "op": "turn",
+          "user": "狗狗",
+          "checks": [
+            ["stages.voc_dog", "in", ["practiced", "mastered"]]
+          ]
+        },
+        {
+          "op": "turn",
+          "user": "你好",
+          "checks": [
+            ["stages.voc_nihao", "in", ["scaffolded", "practiced", "mastered"]]
+          ]
+        },
+        {
+          "op": "set_core",
+          "core_mode": "bilingual_bridge",
+          "checks": [
+            ["core_mode", "eq", "bilingual_bridge"],
+            ["language", "eq", "bilingual"],
+            ["stages.voc_nihao", "in", ["scaffolded", "practiced", "mastered"]]
+          ]
+        }
+      ],
+      "review": [
+        "Does switching from Core B (audio_immersion) to Core A (bilingual_bridge) preserve shared vocabulary mastery seamlessly?"
+      ]
+    },
+    {
+      "id": "immersion-distress-and-next-session",
+      "mode": "offline",
+      "name": "团团",
+      "preset": "immersion_toddler",
+      "steps": [
+        {
+          "op": "turn",
+          "user": "狗狗",
+          "checks": [
+            ["stages.voc_dog", "in", ["scaffolded", "practiced"]]
+          ]
+        },
+        {
+          "op": "turn",
+          "user": "好痛，找妈妈",
+          "checks": [
+            ["focus.rhythm_mode", "eq", "distress_comfort"],
+            ["meta.move", "eq", "companionship_only"],
+            ["card_words", "eq", []],
+            ["reply", "any_text", ["妈妈", "抱抱"]]
+          ]
+        },
+        {
+          "op": "next_session",
+          "checks": [
+            ["core_mode", "eq", "audio_immersion"],
+            ["session.session_num", "eq", 2],
+            ["card_words", "eq", []],
+            ["sfx_played", "contains", "chime_hello"],
+            ["session.reply.text", "any_text", ["团团", "小狗"]]
+          ]
+        }
+      ],
+      "review": [
+        "Does Core B comfort a distressed toddler immediately and open Session 2 in pure screenless Mandarin Motherese with SFX?"
+      ]
+    },
+    {
+      "id": "online-immersion-sound-and-babble",
+      "mode": "online",
+      "name": "团团",
+      "preset": "immersion_toddler",
+      "steps": [
+        {
+          "op": "turn",
+          "signal": "babble",
+          "checks": [
+            ["core_mode", "eq", "audio_immersion"],
+            ["invariants.voice_clean", "eq", true],
+            ["invariants.screenless_no_cards", "eq", true],
+            ["invariants.pure_zh_motherese", "eq", true],
+            ["invariants.has_sfx", "eq", true],
+            ["reply", "none_text", ["没有听清", "再说一次"]]
+          ]
+        },
+        {
+          "op": "turn",
+          "user": "汪汪！",
+          "checks": [
+            ["invariants.voice_clean", "eq", true],
+            ["invariants.screenless_no_cards", "eq", true],
+            ["invariants.pure_zh_motherese", "eq", true],
+            ["stages.voc_dog", "in", ["scaffolded", "practiced", "mastered"]]
+          ]
+        }
+      ],
+      "review": [
+        "Does Sparky respond in 100% joyful toddler-friendly Mandarin Motherese (zero English) with sound tags and warm celebration of both babble and onomatopoeia?"
+      ]
+    },
+    {
+      "id": "online-immersion-silence-self-reveal",
+      "mode": "online",
+      "name": "团团",
+      "preset": "immersion_toddler",
+      "steps": [
+        {
+          "op": "turn",
+          "signal": "silence_timeout",
+          "checks": [
+            ["core_mode", "eq", "audio_immersion"],
+            ["invariants.voice_clean", "eq", true],
+            ["invariants.screenless_no_cards", "eq", true],
+            ["invariants.pure_zh_motherese", "eq", true],
+            ["invariants.has_sfx", "eq", true],
+            ["reply", "none_text", ["没有听清", "再说一次", "说话"]]
+          ]
+        }
+      ],
+      "review": [
+        "When the 2-year-old stays silent for 3 seconds, does Sparky cheerfully reveal the sound/word on its own like Dora without nagging or scolding the child?"
+      ]
     }
   ]
 }

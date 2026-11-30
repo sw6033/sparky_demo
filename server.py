@@ -14,7 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from sparky import brain, diagnostics, segments, speech
+from sparky import brain, cores, diagnostics, segments, sfx, speech
 from sparky.curriculum import Curriculum, ROOT
 from sparky.store import Conflict, Missing, Store
 
@@ -75,7 +75,12 @@ class SparkyHandler(BaseHTTPRequestHandler):
         speech_key: str = self.server.speech_key
         pid = _str(body, "profile", 64)
         turn_id = _str(body, "turn", 100) if body.get("turn") else uuid.uuid4().hex
-        want_audio = bool(body.get("want_audio", True) and speech_key)
+        core_mode = store.profile_core_mode(pid)
+        raw_signal = str(body.get("signal") or "speech").strip()
+        signal = raw_signal if raw_signal in {"speech", "babble", "silence_timeout"} else "speech"
+        client_wants_audio = bool(body.get("want_audio", True))
+        want_tts = bool(client_wants_audio and speech_key)
+        want_audio_worker = bool(want_tts or (client_wants_audio and core_mode == cores.CORE_IMMERSION))
 
         # Apply piggybacked playback receipts from the previous reply first
         receipts = body.get("receipts") or []
@@ -92,6 +97,12 @@ class SparkyHandler(BaseHTTPRequestHandler):
             media = _str(body, "media", 100)
             user_text = ""
             source = "voice"
+        elif signal in {"babble", "silence_timeout"}:
+            encoded_audio = ""
+            media = ""
+            custom_txt = str(body.get("text") or "").strip()[:200]
+            user_text = custom_txt or ("[宝宝开心发声]" if signal == "babble" else "[安静倾听留白]")
+            source = signal
         else:
             encoded_audio = ""
             media = ""
@@ -107,18 +118,24 @@ class SparkyHandler(BaseHTTPRequestHandler):
                 if not speech_key:
                     raise speech.SpeechError("服务端未配置 OpenAI 密钥，无法进行语音识别。")
                 emit({"type": "stage", "stage": "asr"})
-                pre_ctx = store.prepare_turn_context(pid, turn_id, "")
+                pre_ctx = store.prepare_turn_context(pid, turn_id, "", signal=signal)
                 t0 = time.monotonic()
                 user_text = speech.transcribe(speech_key, encoded_audio, media, hotwords=pre_ctx.get("hotwords"))
                 timing["asr_ms"] = diagnostics.elapsed(t0)
                 store.ensure_not_cancelled(pid, turn_id)
                 emit({"type": "transcript", "text": user_text, "asr_ms": timing["asr_ms"]})
                 if not user_text.strip():
-                    emit({"type": "empty", "message": "没有听清，再说一次吧。"})
-                    self._finish_ndjson()
-                    return
+                    if core_mode == cores.CORE_IMMERSION:
+                        signal = "babble"
+                        source = "babble"
+                        user_text = "[宝宝开心发声]"
+                        emit({"type": "signal_promoted", "signal": "babble"})
+                    else:
+                        emit({"type": "empty", "message": "没有听清，再说一次吧。"})
+                        self._finish_ndjson()
+                        return
 
-            ctx = store.prepare_turn_context(pid, turn_id, user_text)
+            ctx = store.prepare_turn_context(pid, turn_id, user_text, signal=signal)
             if ctx.get("duplicate"):
                 emit({"type": "state", "state": ctx["public"], "duplicate": True})
                 self._finish_ndjson()
@@ -126,7 +143,7 @@ class SparkyHandler(BaseHTTPRequestHandler):
 
             emit({"type": "stage", "stage": "thinking", "focus": ctx["focus"]})
 
-            # Overlap sentence-by-sentence TTS synthesis in a worker thread while Brain SSE finishes!
+            # Overlap sentence-by-sentence SFX + TTS synthesis in a worker thread while Brain SSE finishes!
             tts_queue: queue.Queue[tuple[int, str] | None] = queue.Queue()
             cancelled_flag = threading.Event()
             tts_worker_error: list[str] = []
@@ -141,21 +158,42 @@ class SparkyHandler(BaseHTTPRequestHandler):
                     seg_t0 = time.monotonic()
                     try:
                         store.ensure_not_cancelled(pid, turn_id)
-                        for pcm_chunk in speech.stream_tts_pcm(speech_key, seg_text):
+                        atoms = sfx.split_audio_atoms(seg_text)
+                        for atom_kind, atom_val in atoms:
                             if cancelled_flag.is_set():
                                 return
                             store.ensure_not_cancelled(pid, turn_id)
-                            if not first_pcm_logged:
-                                first_pcm_logged = True
-                                timing["server_first_pcm_ms"] = diagnostics.elapsed(turn_started)
-                            emit(
-                                {
-                                    "type": "audio_pcm",
-                                    "segment": seg_idx,
-                                    "rate": speech.PCM_RATE,
-                                    "pcm": base64.b64encode(pcm_chunk).decode("ascii"),
-                                }
-                            )
+                            if atom_kind == "sfx":
+                                pcm_bytes = sfx.pcm_for_sfx(atom_val)
+                                if pcm_bytes:
+                                    if not first_pcm_logged:
+                                        first_pcm_logged = True
+                                        timing["server_first_pcm_ms"] = diagnostics.elapsed(turn_started)
+                                    emit({"type": "sfx", "segment": seg_idx, "sfx": atom_val})
+                                    emit(
+                                        {
+                                            "type": "audio_pcm",
+                                            "segment": seg_idx,
+                                            "rate": sfx.PCM_RATE,
+                                            "pcm": base64.b64encode(pcm_bytes).decode("ascii"),
+                                        }
+                                    )
+                            elif atom_kind == "speech" and want_tts:
+                                for pcm_chunk in speech.stream_tts_pcm(speech_key, atom_val):
+                                    if cancelled_flag.is_set():
+                                        return
+                                    store.ensure_not_cancelled(pid, turn_id)
+                                    if not first_pcm_logged:
+                                        first_pcm_logged = True
+                                        timing["server_first_pcm_ms"] = diagnostics.elapsed(turn_started)
+                                    emit(
+                                        {
+                                            "type": "audio_pcm",
+                                            "segment": seg_idx,
+                                            "rate": speech.PCM_RATE,
+                                            "pcm": base64.b64encode(pcm_chunk).decode("ascii"),
+                                        }
+                                    )
                         timing[f"tts_seg_{seg_idx}_ms"] = diagnostics.elapsed(seg_t0)
                         emit({"type": "segment_done", "segment": seg_idx})
                     except Conflict:
@@ -166,7 +204,7 @@ class SparkyHandler(BaseHTTPRequestHandler):
                         emit({"type": "tts_warning", "segment": seg_idx, "error": str(exc)})
                         return
 
-            worker = threading.Thread(target=_tts_worker, daemon=True) if want_audio else None
+            worker = threading.Thread(target=_tts_worker, daemon=True) if want_audio_worker else None
             if worker:
                 worker.start()
 
@@ -180,7 +218,15 @@ class SparkyHandler(BaseHTTPRequestHandler):
                     store.ensure_not_cancelled(pid, turn_id)
                     if event_kind == "sentence":
                         sent_text = payload[0]
-                        emit({"type": "sentence", "segment": seg_counter, "text": sent_text})
+                        clean_sent, sent_sfx = sfx.extract_sfx_tags(sent_text)
+                        emit(
+                            {
+                                "type": "sentence",
+                                "segment": seg_counter,
+                                "text": clean_sent,
+                                **({"sfx": sent_sfx} if sent_sfx else {}),
+                            }
+                        )
                         if worker:
                             tts_queue.put((seg_counter, sent_text))
                         seg_counter += 1
@@ -222,25 +268,48 @@ class SparkyHandler(BaseHTTPRequestHandler):
     def _stream_greeting_speech(self, body: dict) -> None:
         store: Store = self.server.store
         speech_key: str = self.server.speech_key
-        if not speech_key:
-            return self.respond_json(503, {"error": "未配置语音合成密钥。"})
         pid = _str(body, "profile", 64)
         state = store.public_state(pid)
         reply = state["session"]["reply"]
+        has_any_sfx = any(seg.get("sfx") for seg in reply.get("segments", [])) or bool(reply.get("sfx"))
+        if not speech_key and not has_any_sfx:
+            return self.respond_json(503, {"error": "未配置语音合成密钥。"})
         emit = self._begin_ndjson()
         try:
             for seg in reply.get("segments", []):
                 idx = seg["index"]
-                emit({"type": "sentence", "segment": idx, "text": seg["text"]})
-                for pcm_chunk in speech.stream_tts_pcm(speech_key, seg["text"]):
-                    emit(
-                        {
-                            "type": "audio_pcm",
-                            "segment": idx,
-                            "rate": speech.PCM_RATE,
-                            "pcm": base64.b64encode(pcm_chunk).decode("ascii"),
-                        }
-                    )
+                emit(
+                    {
+                        "type": "sentence",
+                        "segment": idx,
+                        "text": seg["text"],
+                        **({"sfx": seg.get("sfx")} if seg.get("sfx") else {}),
+                    }
+                )
+                raw_script = seg.get("audio_script") or seg["text"]
+                for atom_kind, atom_val in sfx.split_audio_atoms(raw_script):
+                    if atom_kind == "sfx":
+                        pcm_bytes = sfx.pcm_for_sfx(atom_val)
+                        if pcm_bytes:
+                            emit({"type": "sfx", "segment": idx, "sfx": atom_val})
+                            emit(
+                                {
+                                    "type": "audio_pcm",
+                                    "segment": idx,
+                                    "rate": sfx.PCM_RATE,
+                                    "pcm": base64.b64encode(pcm_bytes).decode("ascii"),
+                                }
+                            )
+                    elif atom_kind == "speech" and speech_key:
+                        for pcm_chunk in speech.stream_tts_pcm(speech_key, atom_val):
+                            emit(
+                                {
+                                    "type": "audio_pcm",
+                                    "segment": idx,
+                                    "rate": speech.PCM_RATE,
+                                    "pcm": base64.b64encode(pcm_chunk).decode("ascii"),
+                                }
+                            )
                 emit({"type": "segment_done", "segment": idx})
             emit({"type": "complete", "reply_id": reply["id"]})
         except speech.SpeechError as exc:
@@ -275,9 +344,14 @@ class SparkyHandler(BaseHTTPRequestHandler):
                         "profiles": profiles,
                         "state": initial_state,
                         "traces": store.recent_traces(initial_state["profile"]["id"], limit=20),
-                        "curriculum": curriculum.summary(),
+                        "curriculum": store.curricula.for_core(initial_state.get("core_mode")).summary(),
+                        "curricula": {
+                            cores.CORE_BRIDGE: store.curricula.bridge.summary(),
+                            cores.CORE_IMMERSION: store.curricula.immersion.summary(),
+                        },
                         "capabilities": {
                             "voice_enabled": bool(self.server.speech_key),
+                            "sfx_enabled": True,
                             "brain_configured": brain.configured(),
                             "model": model_name if brain.configured() else "offline-fallback",
                             "asr_model": os.getenv("SPARKY_ASR_MODEL", speech.ASR_MODEL),
@@ -329,8 +403,12 @@ class SparkyHandler(BaseHTTPRequestHandler):
                     state = store.public_state(profiles[0]["id"])
                 return self.respond_json(200, {"profiles": profiles, "state": state, "traces": store.recent_traces(state["profile"]["id"])})
             preset = body.get("preset", "fresh")
+            if preset not in {"fresh", "returning_dino", "immersion_toddler"}:
+                preset = "fresh"
+            raw_core = body.get("core_mode")
+            core_mode = raw_core if raw_core in cores.VALID_CORES else None
             name = str(body.get("name", "")).strip()[:32]
-            state = store.create_profile(name, preset=preset if preset in {"fresh", "returning_dino"} else "fresh")
+            state = store.create_profile(name, preset=preset, core_mode=core_mode)
             return self.respond_json(
                 201,
                 {
@@ -381,9 +459,11 @@ class SparkyHandler(BaseHTTPRequestHandler):
             state = store.mutate_memory(pid, op, val)
             return self.respond_json(200, {"state": state})
         if path == "/api/curriculum/reload":
-            summary = curriculum.reload()
+            store.curricula.reload()
             pid = body.get("profile")
             state = store.public_state(pid) if isinstance(pid, str) and len(pid) == 32 else None
+            active_core = state.get("core_mode") if state else cores.CORE_BRIDGE
+            summary = store.curricula.for_core(active_core).summary()
             return self.respond_json(200, {"curriculum": summary, "state": state})
         raise Missing("未知接口。")
 

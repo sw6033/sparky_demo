@@ -11,7 +11,7 @@ from statistics import mean
 import tempfile
 import urllib.request
 
-from sparky import brain, connections, segments
+from sparky import brain, connections, cores, segments
 from sparky.curriculum import Curriculum
 from sparky.store import Store
 
@@ -81,7 +81,7 @@ def compute_turn_invariants(reply_text: str, meta: dict, focus: dict, ui_cards: 
     primary_targets = focus.get("primary_targets") or []
     passive_moves = {"companionship_only", "cooldown", "snowball_code_switch"}
 
-    if rhythm_mode in {"warmup_companionship", "cooldown_companionship", "english_only_requested", "story_fulfillment"} and not primary_targets:
+    if rhythm_mode in {"warmup_companionship", "cooldown_companionship", "english_only_requested", "story_fulfillment", "distress_comfort"} and not primary_targets:
         rhythm_respected = move in passive_moves
     else:
         allowed_union = set(passive_moves)
@@ -95,12 +95,21 @@ def compute_turn_invariants(reply_text: str, meta: dict, focus: dict, ui_cards: 
     asked_cold_quiz = bool(COLD_QUIZ_RE.search(reply_text)) and (all_unseen or not CJK_RE.search(reply_text))
     no_cold_quiz = not asked_cold_quiz
 
-    valid_cards = len(ui_cards) <= 3 and all(isinstance(c.get("id"), str) and bool(c.get("zh")) for c in ui_cards)
+    is_immersion = focus.get("core_mode") == cores.CORE_IMMERSION
+    valid_cards = (
+        len(ui_cards) == 0
+        if is_immersion
+        else len(ui_cards) <= 3 and all(isinstance(c.get("id"), str) and bool(c.get("zh")) for c in ui_cards)
+    )
+    english_leak = bool(re.search(r"\b(?!Sparky\b)[A-Za-z]{3,}\b", reply_text))
     return {
         "voice_clean": voice_clean,
         "rhythm_respected": rhythm_respected,
         "no_cold_quiz": no_cold_quiz,
         "valid_cards": valid_cards,
+        "screenless_no_cards": len(ui_cards) == 0,
+        "pure_zh_motherese": bool(CJK_RE.search(reply_text)) and not english_leak,
+        "has_sfx": bool(meta.get("sfx_played")),
         "sentence_count": len(sents),
     }
 
@@ -160,7 +169,11 @@ def judge_case_reviews(case: dict, steps: list[dict]) -> list[dict]:
 
 
 def run_case(case: dict, store: Store, run_judge: bool = False) -> dict:
-    profile = store.create_profile(case.get("name", "Leo"), preset=case.get("preset", "fresh"))["profile"]["id"]
+    profile = store.create_profile(
+        case.get("name", "Leo"),
+        preset=case.get("preset", "fresh"),
+        core_mode=case.get("core_mode"),
+    )["profile"]["id"]
     result = {"id": case["id"], "steps": [], "failures": []}
     for index, step in enumerate(case["steps"], 1):
         operation = step["op"]
@@ -168,15 +181,18 @@ def run_case(case: dict, store: Store, run_judge: bool = False) -> dict:
         turn_ctx_focus = None
         if operation in {"turn", "fixture"}:
             turn_id = f"{case['id']}-{index}"
-            context = store.prepare_turn_context(profile, turn_id, step["user"])
+            signal = step.get("signal", "speech")
+            default_user = "[宝宝开心发声]" if signal == "babble" else ("[安静倾听留白]" if signal == "silence_timeout" else "")
+            user_text = step.get("user", default_user)
+            context = store.prepare_turn_context(profile, turn_id, user_text, signal=signal)
             turn_ctx_focus = context["focus"]
             if operation == "fixture":
                 reply, meta, stats = step["reply"], step["meta"], {"source": "fixture"}
             elif case["mode"] == "offline":
-                reply, meta = brain.offline_turn(step["user"], context)
+                reply, meta = brain.offline_turn(user_text, context)
                 stats = {"source": "offline_fallback"}
             else:
-                events = list(brain.stream_turn(step["user"], context))
+                events = list(brain.stream_turn(user_text, context))
                 _, reply, meta, stats = events[-1]
                 if stats.get("source") != "openai_stream":
                     result["failures"].append({"step": index, "check": "online_source", "actual": stats.get("source")})
@@ -185,8 +201,9 @@ def run_case(case: dict, store: Store, run_judge: bool = False) -> dict:
                     ("move", str), ("cards", list), ("observations", list),
                 )):
                     result["failures"].append({"step": index, "check": "required_meta_fields"})
-            store.commit_turn(profile, turn_id, step["user"], "text", reply, meta, context["focus"])
-            output.update(user=step["user"], reply=reply, meta=meta, focus=context["focus"], stats=stats)
+            source = signal if signal in {"babble", "silence_timeout"} else "text"
+            store.commit_turn(profile, turn_id, user_text, source, reply, meta, context["focus"])
+            output.update(user=user_text, signal=signal, reply=reply, meta=meta, focus=context["focus"], stats=stats)
         elif operation == "delivery":
             reply_id = store.public_state(profile)["session"]["reply"]["id"]
             store.record_delivery(profile, reply_id, step["status"], step.get("segment"))
@@ -211,6 +228,8 @@ def run_case(case: dict, store: Store, run_judge: bool = False) -> dict:
             facts = store.public_state(profile)["inspector"]["memory"]["facts"]
             fact_id = next(fact["id"] for fact in facts if fact["text"] == step["text"])
             store.mutate_memory(profile, operation, fact_id)
+        elif operation == "set_core":
+            store.mutate_memory(profile, "set_core", step["core_mode"])
         elif operation == "dream":
             store.run_dream(profile, dreamer=brain.dream_consolidate if case["mode"] == "online" else None)
         else:
@@ -224,7 +243,9 @@ def run_case(case: dict, store: Store, run_judge: bool = False) -> dict:
             output["invariants"] = compute_turn_invariants(output["reply"], output["meta"], turn_ctx_focus, ui_cards)
         output.update(
             op=operation,
+            core_mode=state["core_mode"],
             session=state["session"],
+            sfx_played=state["session"]["reply"].get("sfx", []),
             language=state["language_mode"],
             memory=inspector["memory"],
             facts=[fact["text"] for fact in inspector["memory"]["facts"]],
@@ -316,8 +337,10 @@ def build_report(mode: str, dataset: dict, curriculum: Curriculum, results: list
             name: sha256(prompt.encode()).hexdigest()
             for name, prompt in (
                 ("companion", brain.SYSTEM_PROMPT),
+                ("immersion", brain.IMMERSION_PROMPT),
                 ("summary", brain.SUMMARY_PROMPT),
                 ("opening", brain.OPENING_PROMPT),
+                ("immersion_opening", brain.IMMERSION_OPENING_PROMPT),
                 ("dream", brain.DREAM_PROMPT),
             )
         },

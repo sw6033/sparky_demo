@@ -1,0 +1,267 @@
+{
+  "version": 1,
+  "title": "Sparky 2-4岁无屏纯音频感官沉浸大纲",
+  "units": [
+    {
+      "id": "im1_knock_animals",
+      "order": 1,
+      "title": "Knock-Knock Sound Peekaboo",
+      "title_zh": "笃笃笃！听声躲猫猫",
+      "communicative_goal": "Hear signature animal & greeting sounds, respond with babbles or words, and wave hello/bye.",
+      "prerequisites": [],
+      "unlock_next": {
+        "min_patterns_practiced": 1,
+        "min_vocab_practiced": 2
+      },
+      "topic_bridges": [
+        "knocking door",
+        "puppy barking",
+        "kitty meowing",
+        "saying hello and bye"
+      ],
+      "patterns": [
+        {
+          "id": "pat_hello_name",
+          "zh": "你好，我是{name}",
+          "pinyin": "nǐ hǎo, wǒ shì {name}",
+          "en": "Hello, I am {name}",
+          "emoji": "👋",
+          "slot": "name_or_friend",
+          "sfx": "chime_hello",
+          "examples": ["你好，小狗", "你好，我是团团"],
+          "scaffolds": {
+            "expose": "[SFX:chime_hello] 你好呀！你好，小狗！",
+            "cloze": "[SFX:chime_hello] 来打个招呼：你好…",
+            "invite": "[SFX:door_knock] 开门啦，跟好朋友说你好吧！"
+          }
+        }
+      ],
+      "vocabulary": [
+        {
+          "id": "voc_dog",
+          "zh": "小狗",
+          "pinyin": "xiǎo gǒu",
+          "en": "puppy / dog",
+          "emoji": "🐶",
+          "sfx": "dog_bark",
+          "aliases": ["狗狗", "狗", "汪汪", "小狗狗"],
+          "hook": "[SFX:dog_bark] 汪汪汪！小狗！"
+        },
+        {
+          "id": "voc_cat",
+          "zh": "小猫",
+          "pinyin": "xiǎo māo",
+          "en": "kitty / cat",
+          "emoji": "🐱",
+          "sfx": "cat_meow",
+          "aliases": ["猫咪", "猫", "喵喵", "喵", "小猫咪"],
+          "hook": "[SFX:cat_meow] 喵呜！小猫！"
+        },
+        {
+          "id": "voc_nihao",
+          "zh": "你好",
+          "pinyin": "nǐ hǎo",
+          "en": "hello",
+          "emoji": "👋",
+          "sfx": "chime_hello",
+          "aliases": ["哈喽", "嗨"],
+          "hook": "[SFX:chime_hello] 叮咚！你好呀！"
+        },
+        {
+          "id": "voc_zaijian",
+          "zh": "再见",
+          "pinyin": "zài jiàn",
+          "en": "bye-bye",
+          "emoji": "🚀",
+          "sfx": "chime_bye",
+          "aliases": ["拜拜", "挥挥手"],
+          "hook": "[SFX:chime_bye] 挥挥小手，再见！"
+        }
+      ],
+      "playlets": [
+        {
+          "id": "play_knock_peekaboo",
+          "title": "Who Is Knocking?",
+          "title_zh": "神秘敲门听声猜动物",
+          "when_to_invite": "Anytime during Unit 1 for rhythmic knock-knock sound guessing.",
+          "setup_brief": "Play [SFX:door_knock] plus [SFX:dog_bark] or [SFX:cat_meow], ask '咦？谁来啦？', celebrate babbles or words, and greet the animal.",
+          "target_ids": ["pat_hello_name", "voc_nihao", "voc_dog", "voc_cat"]
+        }
+      ]
+    },
+    {
+      "id": "im2_yummy_crunch",
+      "order": 2,
+      "title": "Yummy Crunch & Sip",
+      "title_zh": "啊呜！吃果果喝水水",
+      "communicative_goal": "Connect crunching and gulping sounds to eating apples, drinking water, asking for more, and thanking.",
+      "prerequisites": ["im1_knock_animals"],
+      "unlock_next": {
+        "min_patterns_practiced": 1,
+        "min_vocab_practiced": 2
+      },
+      "topic_bridges": [
+        "crunchy apple",
+        "drinking water",
+        "asking for more",
+        "saying thank you"
+      ],
+      "patterns": [
+        {
+          "id": "pat_want_to_eat",
+          "zh": "我要吃{item}",
+          "pinyin": "wǒ yào chī {item}",
+          "en": "I want to eat {item}",
+          "emoji": "😋",
+          "slot": "food_item",
+          "sfx": "apple_crunch",
+          "examples": ["我要吃苹果"],
+          "scaffolds": {
+            "expose": "[SFX:apple_crunch] 啊呜！我要吃苹果！",
+            "cloze": "[SFX:apple_crunch] 张大嘴：我要吃…",
+            "invite": "[SFX:apple_crunch] 肚子饿啦，告诉小狐狸吃什么呀？"
+          }
+        }
+      ],
+      "vocabulary": [
+        {
+          "id": "voc_apple",
+          "zh": "苹果",
+          "pinyin": "píng guǒ",
+          "en": "apple",
+          "emoji": "🍎",
+          "sfx": "apple_crunch",
+          "aliases": ["果果", "大苹果", "啊呜"],
+          "hook": "[SFX:apple_crunch] 咔嚓咔嚓！甜苹果！"
+        },
+        {
+          "id": "voc_water",
+          "zh": "喝水",
+          "pinyin": "hē shuǐ",
+          "en": "drink water",
+          "emoji": "💧",
+          "sfx": "water_gulp",
+          "aliases": ["水水", "水", "咕噜", "咕噜咕噜"],
+          "hook": "[SFX:water_gulp] 咕噜咕噜！喝水！"
+        },
+        {
+          "id": "voc_more",
+          "zh": "还要",
+          "pinyin": "hái yào",
+          "en": "want more",
+          "emoji": "🙌",
+          "sfx": "happy_cheer",
+          "aliases": ["要", "再来一个"],
+          "hook": "[SFX:happy_cheer] 好好吃！还要！"
+        },
+        {
+          "id": "voc_thanks",
+          "zh": "谢谢",
+          "pinyin": "xiè xie",
+          "en": "thank you",
+          "emoji": "🎉",
+          "sfx": "chime_hello",
+          "aliases": ["谢"],
+          "hook": "[SFX:chime_hello] 真乖，谢谢你！"
+        }
+      ],
+      "playlets": [
+        {
+          "id": "play_feed_sparky",
+          "title": "Feed Hungry Sparky",
+          "title_zh": "喂小狐狸吃果果",
+          "when_to_invite": "When practicing apple, water, or asking for more.",
+          "setup_brief": "Play crunching/gulping sounds as the toddler feeds Sparky apples and water.",
+          "target_ids": ["pat_want_to_eat", "voc_apple", "voc_water", "voc_more", "voc_thanks"]
+        }
+      ]
+    },
+    {
+      "id": "im3_rhythm_body",
+      "order": 3,
+      "title": "Clap, Jump & Dino Stomp",
+      "title_zh": "啪啪啪！身体律动歌",
+      "communicative_goal": "Follow rhythmic clapping, jumping, dinosaur roaring, and bedtime lullaby cues with body movement and voice.",
+      "prerequisites": ["im2_yummy_crunch"],
+      "unlock_next": {
+        "min_patterns_practiced": 1,
+        "min_vocab_practiced": 2
+      },
+      "topic_bridges": [
+        "clapping hands",
+        "jumping up",
+        "dinosaur roaring",
+        "sleepy bedtime"
+      ],
+      "patterns": [
+        {
+          "id": "pat_i_like",
+          "zh": "我喜欢{item}",
+          "pinyin": "wǒ xǐhuān {item}",
+          "en": "I like {item}",
+          "emoji": "💛",
+          "slot": "interest_noun",
+          "sfx": "dino_roar",
+          "examples": ["我喜欢恐龙", "我喜欢小狗"],
+          "scaffolds": {
+            "expose": "[SFX:dino_roar] 吼——！我喜欢恐龙！",
+            "cloze": "[SFX:dino_roar] 大声喊：我喜欢…",
+            "invite": "[SFX:dino_roar] 听！你喜欢谁呀？"
+          }
+        }
+      ],
+      "vocabulary": [
+        {
+          "id": "voc_clap",
+          "zh": "拍拍手",
+          "pinyin": "pāi pāi shǒu",
+          "en": "clap hands",
+          "emoji": "👏",
+          "sfx": "clap_beat",
+          "aliases": ["拍手", "啪啪", "啪啪啪"],
+          "hook": "[SFX:clap_beat] 啪啪啪！拍拍手！"
+        },
+        {
+          "id": "voc_jump",
+          "zh": "跳一跳",
+          "pinyin": "tiào yī tiào",
+          "en": "jump",
+          "emoji": "🦘",
+          "sfx": "boing_jump",
+          "aliases": ["跳", "蹦蹦", "跳跳"],
+          "hook": "[SFX:boing_jump] 咚！跳一跳！"
+        },
+        {
+          "id": "voc_dino",
+          "zh": "恐龙",
+          "pinyin": "kǒng lóng",
+          "en": "dinosaur",
+          "emoji": "🦖",
+          "sfx": "dino_roar",
+          "aliases": ["大恐龙", "龙", "吼"],
+          "hook": "[SFX:dino_roar] 吼——！大恐龙！"
+        },
+        {
+          "id": "voc_sleep",
+          "zh": "睡觉觉",
+          "pinyin": "shuì jiào jiào",
+          "en": "go to sleep",
+          "emoji": "🌙",
+          "sfx": "gentle_snore",
+          "aliases": ["睡觉", "晚安", "呼噜"],
+          "hook": "[SFX:gentle_snore] 嘘……闭眼睛，睡觉觉～"
+        }
+      ],
+      "playlets": [
+        {
+          "id": "play_dino_dance",
+          "title": "Dino Rhythm Freeze",
+          "title_zh": "小恐龙拍手跳跳乐",
+          "when_to_invite": "When energized for clapping, jumping, and roaring.",
+          "setup_brief": "Alternate [SFX:clap_beat], [SFX:boing_jump], and [SFX:dino_roar] before winding down with [SFX:gentle_snore].",
+          "target_ids": ["pat_i_like", "voc_clap", "voc_jump", "voc_dino", "voc_sleep"]
+        }
+      ]
+    }
+  ]
+}

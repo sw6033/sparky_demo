@@ -11,7 +11,7 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Callable
 
-from . import diagnostics, mastery, memory, segments
+from . import cores, diagnostics, mastery, memory, segments, sfx
 from .curriculum import Curriculum
 
 
@@ -33,6 +33,7 @@ def _uid() -> str:
 
 def _new_session_state(session_num: int, opening_text: str, opening_cards: list[dict] | None = None) -> dict:
     reply_id = _uid()
+    clean_opening, sfx_ids = sfx.extract_sfx_tags(opening_text)
     segs = segments.make_segments(opening_text)
     return {
         "id": _uid(),
@@ -45,7 +46,8 @@ def _new_session_state(session_num: int, opening_text: str, opening_cards: list[
         "ui_cards": opening_cards or [],
         "latest_reply": {
             "id": reply_id,
-            "text": opening_text,
+            "text": clean_opening,
+            "sfx": sfx_ids,
             "delivery": "pending",
             "segments": segs,
         },
@@ -62,7 +64,9 @@ class Store:
     ):
         self.path = Path(db_path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.curricula = cores.CurriculumBundle(curriculum.directory)
         self.curriculum = curriculum
+        self.curricula.bridge = curriculum
         self.idle_dream_seconds = idle_dream_seconds
         self.default_dreamer = default_dreamer
         self._dream_lock = threading.RLock()
@@ -175,6 +179,24 @@ class Store:
         worker.start()
         return worker
 
+    def _curr_for(self, state: dict) -> Curriculum:
+        return self.curricula.for_core(state.get("core_mode"))
+
+    def _compute_focus_for(self, state: dict, user_text: str = "", signal: str = "speech") -> dict:
+        curr = self._curr_for(state)
+        if cores.normalize_core_mode(state.get("core_mode")) == cores.CORE_IMMERSION:
+            return cores.compute_immersion_focus(curr, state, user_text, signal=signal)
+        focus = mastery.compute_session_focus(curr, state, user_text)
+        focus["core_mode"] = cores.CORE_BRIDGE
+        focus["screenless"] = False
+        focus["input_signal"] = signal
+        return focus
+
+    def profile_core_mode(self, pid: str) -> str:
+        with self._conn() as db:
+            _, state = self._load(db, pid)
+        return cores.normalize_core_mode(state.get("core_mode"))
+
     def list_profiles(self) -> list[dict]:
         with self._conn() as db:
             rows = db.execute("SELECT id, name, preset, created_at, state_json FROM profiles ORDER BY created_at ASC").fetchall()
@@ -185,16 +207,35 @@ class Store:
                 "id": r["id"],
                 "name": r["name"],
                 "preset": r["preset"],
+                "core_mode": cores.normalize_core_mode(st.get("core_mode")),
                 "session_num": st["active_session"]["session_num"],
             })
         return out
 
-    def create_profile(self, name: str, preset: str = "fresh") -> dict:
-        clean_name = (name or "").strip()[:32] or ("Maya" if preset == "returning_dino" else "Leo")
+    def create_profile(self, name: str, preset: str = "fresh", core_mode: str | None = None) -> dict:
         pid = _uid()
-        if preset == "returning_dino":
+        resolved_core = cores.normalize_core_mode(
+            core_mode or (cores.CORE_IMMERSION if preset == "immersion_toddler" else cores.CORE_BRIDGE)
+        )
+        if preset == "immersion_toddler" or (preset == "fresh" and resolved_core == cores.CORE_IMMERSION):
+            clean_name = (name or "").strip()[:32] or "团团"
+            preset = "immersion_toddler" if preset == "immersion_toddler" else "fresh"
+            opening = f"[SFX:chime_hello] 你好呀{clean_name}！我是小狐狸！ [SFX:dog_bark] 听，汪汪！是谁来啦？"
+            state = {
+                "revision": 0,
+                "core_mode": cores.CORE_IMMERSION,
+                "language_mode": "chinese",
+                "mastery_ledger": {},
+                "personal_lexicon": [],
+                "memory": memory.initial_memory(clean_name if clean_name not in {"小朋友", "New Kid"} else ""),
+                "active_session": _new_session_state(1, opening, []),
+            }
+        elif preset == "returning_dino":
+            clean_name = (name or "").strip()[:32] or "Maya"
             state = self._seed_returning_dino(clean_name)
+            state["core_mode"] = resolved_core
         else:
+            clean_name = (name or "").strip()[:32] or "Leo"
             preset = "fresh"
             opening = (
                 f"Hey there! I'm Sparky, your bilingual fox buddy! "
@@ -202,6 +243,7 @@ class Store:
             )
             state = {
                 "revision": 0,
+                "core_mode": cores.CORE_BRIDGE,
                 "language_mode": "bilingual",
                 "mastery_ledger": {},
                 "personal_lexicon": [],
@@ -431,12 +473,14 @@ class Store:
         with self._conn() as db:
             row, state = self._load(db, pid)
         session = state["active_session"]
+        core_mode = cores.normalize_core_mode(state.get("core_mode"))
+        curr = self._curr_for(state)
         progress = mastery.syllabus_progress(
-            self.curriculum,
+            curr,
             state.get("mastery_ledger", {}),
             state.get("personal_lexicon", []),
         )
-        focus_preview = mastery.compute_session_focus(self.curriculum, deepcopy(state), "")
+        focus_preview = self._compute_focus_for(deepcopy(state), "")
         turns = self.session_turns(pid, session["session_num"], limit=30)
 
         stars = []
@@ -468,13 +512,14 @@ class Store:
                 "preset": row["preset"],
             },
             "revision": state["revision"],
+            "core_mode": core_mode,
             "language_mode": state.get("language_mode", "bilingual"),
             "session": {
                 "id": session["id"],
                 "session_num": session["session_num"],
                 "turn_count": session["turn_count"],
                 "active_playlet": session.get("active_playlet"),
-                "ui_cards": session.get("ui_cards", []),
+                "ui_cards": [] if core_mode == cores.CORE_IMMERSION else session.get("ui_cards", []),
                 "reply": session["latest_reply"],
             },
             "stars": stars[-12:],
@@ -518,7 +563,7 @@ class Store:
             if db.execute("SELECT 1 FROM cancellations WHERE profile_id = ? AND turn_id = ?", (pid, turn_id)).fetchone():
                 raise Conflict("本轮已打断取消。")
 
-    def prepare_turn_context(self, pid: str, turn_id: str, user_text: str) -> dict:
+    def prepare_turn_context(self, pid: str, turn_id: str, user_text: str, signal: str = "speech") -> dict:
         with self._conn() as db:
             row, state = self._load(db, pid)
             if db.execute("SELECT 1 FROM cancellations WHERE profile_id = ? AND turn_id = ?", (pid, turn_id)).fetchone():
@@ -527,9 +572,11 @@ class Store:
             if existing:
                 return {"duplicate": True, "public": self.public_state(pid)}
 
+        core_mode = cores.normalize_core_mode(state.get("core_mode"))
+        curr = self._curr_for(state)
         session_num = state["active_session"]["session_num"]
         recent_turns = self.session_turns(pid, session_num, limit=10)
-        focus = mastery.compute_session_focus(self.curriculum, deepcopy(state), user_text)
+        focus = self._compute_focus_for(deepcopy(state), user_text, signal=signal)
         mem = state.get("memory", {})
         extra_hotwords = [
             *(d["zh"] for d in state.get("personal_lexicon", [])),
@@ -538,6 +585,9 @@ class Store:
         return {
             "duplicate": False,
             "profile_name": row["name"],
+            "core_mode": core_mode,
+            "curriculum": curr,
+            "signal": signal,
             "state_snapshot": state,
             "focus": focus,
             "memory": memory.context_snapshot(mem),
@@ -551,7 +601,7 @@ class Store:
                 for t in recent_turns[-8:]
             ],
             "last_reply_delivery": state["active_session"]["latest_reply"],
-            "hotwords": self.curriculum.asr_hotwords(focus["active_unit"]["id"], extra_hotwords),
+            "hotwords": curr.asr_hotwords(focus["active_unit"]["id"], extra_hotwords),
         }
 
     def commit_turn(
@@ -566,7 +616,10 @@ class Store:
         timing: dict | None = None,
     ) -> dict:
         reply_id = _uid()
-        segs = segments.make_segments(reply_text)
+        audio_script = str(meta.get("audio_script") or reply_text)
+        clean_reply, extra_sfx = sfx.extract_sfx_tags(reply_text)
+        all_sfx = list(dict.fromkeys([*(meta.get("sfx_played") or []), *extra_sfx]))
+        segs = segments.make_segments(audio_script)
         with self._conn() as db:
             db.execute("BEGIN IMMEDIATE")
             row, state = self._load(db, pid)
@@ -576,15 +629,22 @@ class Store:
             if existing:
                 return self.public_state(pid)
 
+            core_mode = cores.normalize_core_mode(state.get("core_mode"))
+            curr = self._curr_for(state)
+            if core_mode == cores.CORE_IMMERSION:
+                meta = cores.enrich_immersion_meta(curr, user_text, focus, meta)
             was_in_playlet = bool(state["active_session"].get("active_playlet") or focus.get("rhythm_mode") == "playlet_active")
             ui_cards, applied_obs = mastery.apply_turn_result(
-                self.curriculum,
+                curr,
                 state,
                 reply_id=reply_id,
-                reply_text=reply_text,
+                reply_text=clean_reply,
                 segments=segs,
                 meta=meta,
             )
+            if core_mode == cores.CORE_IMMERSION:
+                ui_cards = []
+
             in_playlet = bool(was_in_playlet or state["active_session"].get("active_playlet") or meta.get("move") == "playlet_turn")
             added_facts = memory.apply_memory_notes(
                 state.setdefault("memory", memory.initial_memory()),
@@ -594,7 +654,7 @@ class Store:
                 user_text=user_text,
                 in_playlet=in_playlet,
             )
-            if state["memory"].get("child_name") and row["name"] in {"Leo", "小朋友", "New Kid"}:
+            if state["memory"].get("child_name") and row["name"] in {"Leo", "团团", "小朋友", "New Kid"}:
                 db.execute("UPDATE profiles SET name = ? WHERE id = ?", (state["memory"]["child_name"], pid))
 
             session = state["active_session"]
@@ -602,15 +662,20 @@ class Store:
             session["ui_cards"] = ui_cards
             reply_obj = {
                 "id": reply_id,
-                "text": reply_text,
+                "text": clean_reply,
+                "sfx": all_sfx,
                 "delivery": "pending",
                 "segments": segs,
             }
             session["latest_reply"] = reply_obj
             state["revision"] += 1
 
+            clean_meta = {k: v for k, v in meta.items() if k != "audio_script"}
+            if all_sfx:
+                clean_meta["sfx_played"] = all_sfx
             enriched_meta = {
-                **meta,
+                **clean_meta,
+                "core_mode": core_mode,
                 "applied_observations": applied_obs,
                 "added_facts": added_facts,
             }
@@ -631,7 +696,7 @@ class Store:
                     user_text,
                     source,
                     reply_id,
-                    reply_text,
+                    clean_reply,
                     str(meta.get("move") or "companionship_only"),
                     _dump(ui_cards),
                     _dump(enriched_meta),
@@ -676,7 +741,7 @@ class Store:
                 elif "started" in statuses:
                     reply_obj["delivery"] = "started"
 
-            mastery.reconcile_delivery(self.curriculum, state, reply_id, reply_obj)
+            mastery.reconcile_delivery(self._curr_for(state), state, reply_id, reply_obj)
             self._save(db, pid, state)
             db.execute(
                 "UPDATE turns SET delivery_json = ? WHERE profile_id = ? AND reply_id = ?",
@@ -712,7 +777,7 @@ class Store:
 
         preview_next = deepcopy(state)
         preview_next["active_session"] = _new_session_state(current_session_num + 1, "")
-        next_focus_hint = mastery.compute_session_focus(self.curriculum, preview_next, "")
+        next_focus_hint = self._compute_focus_for(preview_next, "")
         learner_stats = memory.compute_learner_stats(all_turns)
 
         dream_source = "offline_dream"
@@ -769,7 +834,7 @@ class Store:
             preview_after = deepcopy(latest_state)
             preview_after["memory"] = consolidated_mem
             preview_after["active_session"] = _new_session_state(current_session_num + 1, "")
-            next_focus = mastery.compute_session_focus(self.curriculum, preview_after, "")
+            next_focus = self._compute_focus_for(preview_after, "")
 
             opening_text = ""
             card_ids: list[str] = []
@@ -864,7 +929,9 @@ class Store:
             next_num = state["active_session"]["session_num"] + 1
             preview_state = deepcopy(state)
             preview_state["active_session"] = _new_session_state(next_num, "")
-            next_focus = mastery.compute_session_focus(self.curriculum, preview_state, "")
+            next_focus = self._compute_focus_for(preview_state, "")
+            curr = self._curr_for(state)
+            is_immersion = cores.normalize_core_mode(state.get("core_mode")) == cores.CORE_IMMERSION
 
             opening_text = ""
             card_ids: list[str] = []
@@ -882,7 +949,7 @@ class Store:
                     opening_text, card_ids = self._fallback_next_opening(row["name"], state, next_focus)
 
             state["memory"]["prebaked_next_opening"] = None
-            cards = [c for cid in card_ids[:2] if (c := self.curriculum.card_for(cid))]
+            cards = [] if is_immersion else [c for cid in card_ids[:2] if (c := curr.card_for(cid))]
             state["active_session"] = _new_session_state(next_num, opening_text, cards)
             state["revision"] += 1
             self._save(db, pid, state)
@@ -891,9 +958,16 @@ class Store:
 
     def _fallback_next_opening(self, fallback_name: str, state: dict, next_focus: dict) -> tuple[str, list[str]]:
         mem = memory.ensure_memory_schema(state.get("memory", {}))
-        retractions = mem.get("retractions", [])
         name = mem.get("child_name") or fallback_name
         snowball = next_focus.get("snowball_familiar_bank", [])
+        if cores.normalize_core_mode(state.get("core_mode")) == cores.CORE_IMMERSION:
+            buddy_item = next((s for s in snowball if s.get("zh") and s["zh"] != "你好"), None)
+            if buddy_item:
+                sfx_id = buddy_item.get("sfx") or "happy_cheer"
+                return f"[SFX:chime_hello] 你好呀{name}！ [SFX:{sfx_id}] 听，{buddy_item['zh']}又来陪你玩啦！", []
+            return f"[SFX:chime_hello] 你好呀{name}！ [SFX:clap_beat] 来和小狐狸拍拍手吧！", []
+
+        retractions = mem.get("retractions", [])
         greet_zh = "你好" if any(s["zh"].startswith("你好") for s in snowball) else None
 
         hook_memory = None
@@ -937,6 +1011,15 @@ class Store:
                 memory.retract_fact(mem, value, session_num)
             elif op == "set_language" and value in {"bilingual", "english", "chinese"}:
                 state["language_mode"] = value
+            elif op == "set_core" and value in cores.VALID_CORES:
+                state["core_mode"] = value
+                state["active_session"]["active_playlet"] = None
+                mem["prebaked_next_opening"] = None
+                if value == cores.CORE_IMMERSION:
+                    state["language_mode"] = "chinese"
+                    state["active_session"]["ui_cards"] = []
+                elif state.get("language_mode") == "chinese":
+                    state["language_mode"] = "bilingual"
             state["revision"] += 1
             self._save(db, pid, state)
         return self.public_state(pid)

@@ -16,7 +16,8 @@ You run asynchronously AFTER a session ends. Review `current_memory`, `session_t
 5. **Distill Child-Specific `coach_playbook` (Max 3 short hints)**:
    - Combine `learner_stats` and `session_turns` to summarize how this specific child engages best (e.g., preferred scaffolding move like `either_or_choice` vs open prompts, highest-excitement topic bridge, or Mandarin words they often mix up). Do NOT alter safety rules or mastery stages.
 6. **Pre-bake Next Session Opening**:
-   - Write a warm 1–2 sentence spoken `opening` (no parenthetical pinyin, no emojis, no markdown) for `Session N+1` weaving 1–2 familiar words from `next_focus.snowball_familiar_bank`, referencing one concrete recent highlight/open thread, and asking an easy open question (no cold lesson on turn 0).
+   - If `next_focus.core_mode == "audio_immersion"` (2–4yo screenless pure-audio toddler mode): write `next_opening.opening` in **100% joyful Mandarin Motherese** (zero English words, 2–3 ultra-short phrases, starting with `[SFX:chime_hello]` plus 1 familiar sound tag like `[SFX:dog_bark]` or `[SFX:clap_beat]`), and set `"cards": []`.
+   - Otherwise (`bilingual_bridge`): write a warm 1–2 sentence spoken `opening` (no parenthetical pinyin, no emojis, no markdown) for `Session N+1` weaving 1–2 familiar words from `next_focus.snowball_familiar_bank`, referencing one concrete recent highlight/open thread, and asking an easy open question (no cold lesson on turn 0).
 
 Output ONLY valid JSON:
 {

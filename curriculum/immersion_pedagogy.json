@@ -1,0 +1,65 @@
+{
+  "version": 1,
+  "target_age_band": "2-4",
+  "core_mode": "audio_immersion",
+  "session_rhythm": {
+    "warmup_turns": 0,
+    "max_new_targets_per_session": 2,
+    "bridge_interval_turns": 1,
+    "cooldown_after_decline_turns": 2,
+    "max_dynamic_personal_words_per_session": 0,
+    "max_snowball_items_in_context": 4,
+    "silence_wait_ms": 2800,
+    "vad_endpoint_ms": 1350,
+    "max_clause_chars": 10
+  },
+  "mastery_stages": [
+    "unseen",
+    "exposed",
+    "scaffolded",
+    "practiced",
+    "mastered"
+  ],
+  "teaching_moves": {
+    "companionship_only": "Pure rhythmic comfort or playful sound reaction in 2-6 character Mandarin Motherese without introducing new words.",
+    "sound_ostension": "Play a concrete acoustic icon [SFX:...] first, then model the Mandarin word slowly with vivid reduplication or onomatopoeia.",
+    "dora_call_pause": "Play an acoustic cue and ask a 3-6 character playful question ('咦？谁来啦？'), leaving space for the toddler to vocalize, echo, or listen.",
+    "echo_rhythm_invite": "Celebrate any babble or sound from the toddler with [SFX:happy_cheer] and invite a rhythmic 2-4 character echo ('汪汪，小狗！').",
+    "peekaboo_sound_guess": "Play ONLY the signature sound effect [SFX:...] so the toddler can call out the familiar Mandarin word before Sparky reveals it.",
+    "snowball_chant": "Weave an already-familiar Mandarin word into a joyful greeting or clapping chant.",
+    "cooldown": "Gentle soothing voice or lullaby pause when the toddler says 不要 or sounds tired."
+  },
+  "mastery_ladder": {
+    "unseen": {
+      "label": "未接触",
+      "allowed_moves": ["sound_ostension"],
+      "goal": "先放具象音效再慢速说出核心中文词（听声辨物建立第一印象），绝不空口提问。"
+    },
+    "exposed": {
+      "label": "已听声效示范",
+      "allowed_moves": ["dora_call_pause", "echo_rhythm_invite", "sound_ostension"],
+      "goal": "用朵拉式留白悬念诱发回应：宝宝发出奶音/笑声即算参与，沉默超3秒则开心自问自答揭晓。"
+    },
+    "scaffolded": {
+      "label": "发声参与互动",
+      "allowed_moves": ["echo_rhythm_invite", "peekaboo_sound_guess"],
+      "goal": "借拟声词或节拍（汪汪/啪啪/啊呜）引导跟读出单字或叠词。"
+    },
+    "practiced": {
+      "label": "能跟说词句",
+      "allowed_moves": ["peekaboo_sound_guess", "snowball_chant"],
+      "goal": "只放纯音效不喂答案，检验宝宝能否听声主动喊出中文词。"
+    },
+    "mastered": {
+      "label": "听音秒懂熟词",
+      "allowed_moves": ["snowball_chant"],
+      "goal": "进入跨场熟词儿歌池，在开机招呼与律动中自然复现。"
+    }
+  },
+  "scaffolding_principles": [
+    "Acoustic Ground Truth replaces English & screens: ALWAYS pair concrete nouns/actions with their real [SFX:...] sound effect and onomatopoeia.",
+    "Motherese brevity: keep every clause to 2-8 Chinese characters, slow, warm, repetitive, and musical; zero English explanations.",
+    "Fail-forward carousel (never dead-end): celebrate exact words, warmly affirm baby babbles/giggles, and cheerfully self-reveal when the child stays silent.",
+    "Prune purely visual concepts: teach only sound-rich animals, eating/drinking, body rhythm actions, and emotional social rituals."
+  ]
+}

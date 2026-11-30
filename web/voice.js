@@ -203,6 +203,7 @@ class VoiceController {
     this.onError = onError;
 
     this.handsFree = true;
+    this.endpointOverrideMs = null;
     this.active = false;
     this.capturingUtterance = false;
     this.stream = null;
@@ -294,7 +295,7 @@ class VoiceController {
       if (this.speechStartedAt) {
         const spokenMs = this.lastVoiceAt - this.speechStartedAt;
         const silenceMs = now - this.lastVoiceAt;
-        const endpointMs = spokenMs < 700 ? 900 : 800;
+        const endpointMs = this.endpointOverrideMs || (spokenMs < 700 ? 900 : 800);
         if (silenceMs >= endpointMs) {
           this.finishUtterance();
         } else if (now - this.speechStartedAt > 18000) {

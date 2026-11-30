@@ -29,16 +29,27 @@ def _require_int(obj: dict, key: str, minimum: int, context: str) -> int:
 class Curriculum:
     """Thread-safe holder of validated pedagogy rules and ordered syllabus units."""
 
-    def __init__(self, directory: Path | str = ROOT / "curriculum"):
+    def __init__(
+        self,
+        directory: Path | str = ROOT / "curriculum",
+        pedagogy_file: str = "pedagogy.json",
+        syllabus_file: str = "syllabus.json",
+    ):
         self.directory = Path(directory)
+        self.pedagogy_file = pedagogy_file
+        self.syllabus_file = syllabus_file
         self._lock = RLock()
         self.reload()
 
+    @classmethod
+    def from_files(cls, pedagogy_path: Path, syllabus_path: Path) -> "Curriculum":
+        return cls(pedagogy_path.parent, pedagogy_path.name, syllabus_path.name)
+
     def reload(self) -> dict:
-        pedagogy_path = self.directory / "pedagogy.json"
-        syllabus_path = self.directory / "syllabus.json"
+        pedagogy_path = self.directory / self.pedagogy_file
+        syllabus_path = self.directory / self.syllabus_file
         if not pedagogy_path.is_file() or not syllabus_path.is_file():
-            raise ValueError(f"课程目录缺少 pedagogy.json 或 syllabus.json: {self.directory}")
+            raise ValueError(f"课程目录缺少 {self.pedagogy_file} 或 {self.syllabus_file}: {self.directory}")
 
         pedagogy = json.loads(pedagogy_path.read_text(encoding="utf-8"))
         syllabus = json.loads(syllabus_path.read_text(encoding="utf-8"))
@@ -170,6 +181,8 @@ class Curriculum:
                     "en": pat["en"],
                     "emoji": pat.get("emoji", "💬"),
                     "slot": pat.get("slot"),
+                    "sfx": pat.get("sfx"),
+                    "aliases": [str(a).strip() for a in pat.get("aliases", []) if isinstance(a, str) and str(a).strip()],
                     "examples": examples,
                     "scaffolds": scaffolds,
                 }
@@ -191,6 +204,8 @@ class Curriculum:
                     "pinyin": item["pinyin"],
                     "en": item["en"],
                     "emoji": item["emoji"],
+                    "sfx": item.get("sfx"),
+                    "aliases": [str(a).strip() for a in item.get("aliases", []) if isinstance(a, str) and str(a).strip()],
                     "hook": item["hook"],
                 }
 
@@ -285,6 +300,7 @@ class Curriculum:
             for u in source_units:
                 for v in u["vocabulary"]:
                     words.append(v["zh"])
+                    words.extend((v.get("aliases") or [])[:2])
                 for p in u["patterns"]:
                     words.extend(p.get("examples", [])[:1])
             if extra_words:

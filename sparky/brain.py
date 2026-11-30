@@ -10,11 +10,13 @@ from pathlib import Path
 from typing import Iterator
 from urllib.error import HTTPError
 
-from . import connections, diagnostics, segments
+from . import connections, cores, diagnostics, segments, sfx
 
 PROMPT_DIR = Path(__file__).resolve().parent / "prompts"
 SYSTEM_PROMPT = (PROMPT_DIR / "companion_system.md").read_text(encoding="utf-8").strip()
+IMMERSION_PROMPT = (PROMPT_DIR / "immersion_system.md").read_text(encoding="utf-8").strip()
 OPENING_PROMPT = (PROMPT_DIR / "session_opening.md").read_text(encoding="utf-8").strip()
+IMMERSION_OPENING_PROMPT = (PROMPT_DIR / "immersion_opening.md").read_text(encoding="utf-8").strip()
 SUMMARY_PROMPT = (PROMPT_DIR / "session_summary.md").read_text(encoding="utf-8").strip()
 DREAM_PROMPT = (PROMPT_DIR / "dream_consolidate.md").read_text(encoding="utf-8").strip()
 
@@ -35,12 +37,15 @@ def configured() -> bool:
     return bool(url and model)
 
 
-def _clean_spoken(text: str) -> str:
+def _clean_spoken(text: str, keep_sfx: bool = False) -> str:
     """Strip accidental markdown or parenthetical pinyin so TTS speaks naturally."""
     cleaned = text.replace("**", "").replace("*", "")
     # Remove parenthetical Latin pinyin annotations if model slipped any in
     cleaned = re.sub(r"\s*\([a-zA-Zāáǎàēéěèīíǐìōóǒòūúǔùǖǘǚǜ\s,'-]{2,35}\)", "", cleaned)
-    return re.sub(r"\s+", " ", cleaned).strip()
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    if not keep_sfx:
+        cleaned, _ = sfx.extract_sfx_tags(cleaned)
+    return cleaned
 
 
 def _parse_meta_block(raw_meta: str) -> dict:
@@ -66,14 +71,28 @@ def _parse_meta_block(raw_meta: str) -> dict:
 def parse_two_part_output(full_text: str) -> tuple[str, dict]:
     if META_DELIMITER in full_text:
         spoken_part, meta_part = full_text.split(META_DELIMITER, 1)
-        return _clean_spoken(spoken_part), _parse_meta_block(meta_part)
+        meta = _parse_meta_block(meta_part)
+        audio_script = _clean_spoken(spoken_part, keep_sfx=True)
+        clean_text, sfx_ids = sfx.extract_sfx_tags(audio_script)
+        if sfx_ids:
+            meta["sfx_played"] = sfx_ids
+            meta["audio_script"] = audio_script
+        return clean_text, meta
     # Graceful fallback if model emitted pure JSON or plain text
     stripped = full_text.strip()
     if stripped.startswith("{") and stripped.endswith("}"):
         obj = _parse_meta_block(stripped)
         if isinstance(obj.get("reply"), str):
-            return _clean_spoken(obj["reply"]), obj
-    return _clean_spoken(full_text), {}
+            audio_script = _clean_spoken(obj["reply"], keep_sfx=True)
+            clean_text, sfx_ids = sfx.extract_sfx_tags(audio_script)
+            if sfx_ids:
+                obj["sfx_played"] = sfx_ids
+                obj["audio_script"] = audio_script
+            return clean_text, obj
+    audio_script = _clean_spoken(full_text, keep_sfx=True)
+    clean_text, sfx_ids = sfx.extract_sfx_tags(audio_script)
+    meta_out = {"sfx_played": sfx_ids, "audio_script": audio_script} if sfx_ids else {}
+    return clean_text, meta_out
 
 
 def stream_turn(user_text: str, turn_ctx: dict) -> Iterator[tuple]:
@@ -82,7 +101,7 @@ def stream_turn(user_text: str, turn_ctx: dict) -> Iterator[tuple]:
     url, model, key = model_config()
     if not url:
         reply, meta = offline_turn(user_text, turn_ctx)
-        for s in segments.split_sentences(reply):
+        for s in segments.split_sentences(meta.get("audio_script") or reply):
             yield ("sentence", s)
         yield ("done", reply, meta, {"source": "offline_fallback", "ttft_ms": 0.0, "brain_ms": diagnostics.elapsed(started)})
         return
@@ -107,7 +126,9 @@ def stream_turn(user_text: str, turn_ctx: dict) -> Iterator[tuple]:
             for t in (turn_ctx["focus"].get("primary_targets") or [])
         ],
     }
+    is_immersion = focus_for_llm.get("core_mode") == cores.CORE_IMMERSION
     is_story_mode = focus_for_llm.get("rhythm_mode") == "story_fulfillment"
+    sys_prompt = IMMERSION_PROMPT if is_immersion else SYSTEM_PROMPT
     user_payload = {
         "child_utterance": user_text,
         "memory": compact_memory,
@@ -121,7 +142,7 @@ def stream_turn(user_text: str, turn_ctx: dict) -> Iterator[tuple]:
         "temperature": 0.45,
         "max_tokens": 700 if is_story_mode else 550,
         "messages": [
-            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "system", "content": sys_prompt},
             {"role": "user", "content": json.dumps(user_payload, ensure_ascii=False)},
         ],
     }
@@ -164,7 +185,7 @@ def stream_turn(user_text: str, turn_ctx: dict) -> Iterator[tuple]:
                 # Stream out complete sentences from spoken section while holding lookahead for ---META---
                 if META_DELIMITER in raw_accum:
                     spoken_so_far = raw_accum.split(META_DELIMITER, 1)[0]
-                    sents = segments.split_sentences(_clean_spoken(spoken_so_far))
+                    sents = segments.split_sentences(_clean_spoken(spoken_so_far, keep_sfx=True))
                     while emitted_count < len(sents):
                         if first_sentence_ms is None:
                             first_sentence_ms = diagnostics.elapsed(started)
@@ -172,7 +193,9 @@ def stream_turn(user_text: str, turn_ctx: dict) -> Iterator[tuple]:
                         emitted_count += 1
                 elif len(raw_accum) > 16:
                     safe_spoken = raw_accum[:-12]
-                    sents = segments.split_sentences(_clean_spoken(safe_spoken))
+                    if safe_spoken.rfind("[SFX:") > safe_spoken.rfind("]"):
+                        safe_spoken = safe_spoken[: safe_spoken.rfind("[SFX:")]
+                    sents = segments.split_sentences(_clean_spoken(safe_spoken, keep_sfx=True))
                     # Emit all but the last partial sentence!
                     while emitted_count + 1 < len(sents):
                         if first_sentence_ms is None:
@@ -181,9 +204,9 @@ def stream_turn(user_text: str, turn_ctx: dict) -> Iterator[tuple]:
                         emitted_count += 1
 
         spoken_reply, meta = parse_two_part_output(raw_accum)
-        if not spoken_reply:
+        if not spoken_reply and not meta.get("sfx_played"):
             raise ValueError("Empty spoken reply from model")
-        final_sents = segments.split_sentences(spoken_reply)
+        final_sents = segments.split_sentences(meta.get("audio_script") or spoken_reply)
         while emitted_count < len(final_sents):
             if first_sentence_ms is None:
                 first_sentence_ms = diagnostics.elapsed(started)
@@ -206,7 +229,7 @@ def stream_turn(user_text: str, turn_ctx: dict) -> Iterator[tuple]:
         diagnostics.note("brain_error", error=type(exc).__name__)
         if emitted_count == 0:
             reply, meta = offline_turn(user_text, turn_ctx)
-            for s in segments.split_sentences(reply):
+            for s in segments.split_sentences(meta.get("audio_script") or reply):
                 yield ("sentence", s)
             yield (
                 "done",
@@ -253,10 +276,12 @@ def request_json_sync(system_prompt: str, user_obj: dict, max_tokens: int = 350,
 
 
 def generate_session_opening(mem_snapshot: dict, next_focus: dict) -> tuple[str, list[str]]:
-    res = request_json_sync(OPENING_PROMPT, {"memory": mem_snapshot, "next_focus": next_focus}, max_tokens=220)
+    is_immersion = next_focus.get("core_mode") == cores.CORE_IMMERSION
+    prompt = IMMERSION_OPENING_PROMPT if is_immersion else OPENING_PROMPT
+    res = request_json_sync(prompt, {"memory": mem_snapshot, "next_focus": next_focus}, max_tokens=220)
     if res and isinstance(res.get("opening"), str) and res["opening"].strip():
-        cards = [str(c) for c in res.get("cards", []) if isinstance(c, str)][:2]
-        return _clean_spoken(res["opening"]), cards
+        cards = [] if is_immersion else [str(c) for c in res.get("cards", []) if isinstance(c, str)][:2]
+        return _clean_spoken(res["opening"], keep_sfx=is_immersion), cards
     return "", []
 
 
@@ -326,12 +351,24 @@ def dream_consolidate(
     if not res or not isinstance(res, dict):
         return None
     if isinstance(res.get("next_opening"), dict) and isinstance(res["next_opening"].get("opening"), str):
-        res["next_opening"]["opening"] = _clean_spoken(res["next_opening"]["opening"])
+        keep_sfx = next_focus.get("core_mode") == cores.CORE_IMMERSION
+        res["next_opening"]["opening"] = _clean_spoken(res["next_opening"]["opening"], keep_sfx=keep_sfx)
+        if keep_sfx:
+            res["next_opening"]["cards"] = []
     return res
 
 
 def offline_turn(user_text: str, turn_ctx: dict) -> tuple[str, dict]:
     """Curriculum-aware deterministic fallback so local demos & tests run cleanly without API keys."""
+    if turn_ctx.get("focus", {}).get("core_mode") == cores.CORE_IMMERSION:
+        curr = turn_ctx.get("curriculum") or cores.CurriculumBundle().immersion
+        raw_reply, meta = cores.offline_immersion_turn(curr, user_text, turn_ctx)
+        clean_reply, sfx_ids = sfx.extract_sfx_tags(raw_reply)
+        if sfx_ids:
+            meta["sfx_played"] = sfx_ids
+            meta["audio_script"] = raw_reply
+        return clean_reply, meta
+
     text = user_text.strip()
     lower = text.casefold()
     focus = turn_ctx["focus"]

@@ -486,10 +486,10 @@ def apply_turn_result(
         effective = outcome
 
         # Invariant: If Sparky modeled this exact target in the immediately preceding turn
-        # (and that reply wasn't aborted), cap spontaneous_use -> imitated so echoing never skips stages!
+        # (and that reply wasn't aborted), cap spontaneous_use so echoing never skips stages!
         just_modeled = bool(prev_reply_id and entry.get("modeled_in_reply") == prev_reply_id and not prev_interrupted)
         if effective == "spontaneous_use" and just_modeled:
-            effective = "imitated"
+            effective = "imitated" if before_stage in {"unseen", "exposed"} else "scaffolded_use"
 
         if effective == "exposed":
             pass  # Handled uniformly below via reply text + segment inspection

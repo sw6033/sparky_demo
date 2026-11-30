@@ -6,7 +6,7 @@ import tempfile
 import uuid
 from pathlib import Path
 
-from . import brain
+from . import brain, cores
 from .curriculum import Curriculum, ROOT
 from .store import Store
 
@@ -58,20 +58,21 @@ def main() -> None:
     parser.add_argument("--curriculum", type=Path, default=ROOT / "curriculum")
     args = parser.parse_args()
 
-    curriculum = Curriculum(args.curriculum)
+    bundle = cores.CurriculumBundle(args.curriculum)
     if args.command == "demo":
-        run_demo(curriculum)
+        run_demo(bundle.bridge)
         return
 
-    summary = curriculum.summary()
-    print(f"{summary['title']}  (age {summary['age_band']}, digest {summary['digest']})")
-    print(f"Stages: {' -> '.join(summary['stages'])}")
-    for u in summary["units"]:
-        prereq = ", ".join(u["prerequisites"]) or "none"
-        print(
-            f"  [{u['order']}] {u['id']:16} {u['title']} ({u['title_zh']}) | "
-            f"patterns={len(u['patterns'])} vocab={len(u['vocabulary'])} playlets={len(u['playlets'])} prereq={prereq}"
-        )
+    for label, curr in (("Core A · bilingual_bridge", bundle.bridge), ("Core B · audio_immersion", bundle.immersion)):
+        summary = curr.summary()
+        print(f"[{label}] {summary['title']}  (age {summary['age_band']}, digest {summary['digest']})")
+        print(f"  Stages: {' -> '.join(summary['stages'])}")
+        for u in summary["units"]:
+            prereq = ", ".join(u["prerequisites"]) or "none"
+            print(
+                f"  [{u['order']}] {u['id']:18} {u['title']} ({u['title_zh']}) | "
+                f"patterns={len(u['patterns'])} vocab={len(u['vocabulary'])} playlets={len(u['playlets'])} prereq={prereq}"
+            )
 
 
 if __name__ == "__main__":

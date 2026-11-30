@@ -12,6 +12,50 @@ let appData = {
 let activeAbort = null;
 let activeTurnId = null;
 let pendingReceipts = [];
+let doraSilenceTimer = null;
+let consecutiveAutoSilenceTurns = 0;
+
+const SFX_LABELS = {
+  chime_hello: "🔔 开场铃 chime_hello",
+  chime_bye: "🌙 晚安铃 chime_bye",
+  happy_cheer: "🎉 欢呼音 happy_cheer",
+  door_knock: "🚪 敲门声 door_knock",
+  dog_bark: "🐶 小狗叫 dog_bark",
+  cat_meow: "🐱 小猫叫 cat_meow",
+  apple_crunch: "🍎 咔嚓咬 apple_crunch",
+  water_gulp: "💧 咕噜喝 water_gulp",
+  clap_beat: "👏 拍手鼓点 clap_beat",
+  boing_jump: "🦘 弹跳音 boing_jump",
+  dino_roar: "🦖 恐龙吼 dino_roar",
+  gentle_snore: "💤 呼噜声 gentle_snore",
+};
+
+function clearDoraSilenceTimer() {
+  if (doraSilenceTimer) {
+    clearTimeout(doraSilenceTimer);
+    doraSilenceTimer = null;
+  }
+}
+
+function renderSfxPills(sfxIds) {
+  const box = $("sfxPillList");
+  if (!box) return;
+  box.replaceChildren();
+  const list = Array.isArray(sfxIds) ? sfxIds : [];
+  if (!list.length) {
+    const empty = document.createElement("span");
+    empty.className = "sfx-pill";
+    empty.textContent = "🔊 纯母语韵律陪伴";
+    box.append(empty);
+    return;
+  }
+  for (const id of list) {
+    const pill = document.createElement("span");
+    pill.className = "sfx-pill";
+    pill.textContent = SFX_LABELS[id] || `🔊 ${id}`;
+    box.append(pill);
+  }
+}
 
 const status = msg => {
   $("statusLine").textContent = msg || "";
@@ -64,26 +108,47 @@ function renderCompanionScreen() {
   const state = appData.state;
   if (!state) return;
 
+  const isImmersion = state.core_mode === "audio_immersion";
+  voice.endpointOverrideMs = isImmersion ? (state.inspector?.focus?.vad_endpoint_ms || 1350) : null;
+
   $("sessionBadge").textContent = `Session ${state.session.session_num} · ${state.profile.name}`;
-  const voiceTag = appData.capabilities.voice_enabled ? "OpenAI Cascade" : "Offline Demo";
+  const coreBadge = $("coreBadge");
+  if (coreBadge) {
+    coreBadge.dataset.core = state.core_mode || "bilingual_bridge";
+    coreBadge.textContent = isImmersion ? "Core B · 2-4岁无屏沉浸" : "Core A · 5-8岁双语桥接";
+  }
+  const voiceTag = appData.capabilities.voice_enabled
+    ? "OpenAI Cascade"
+    : isImmersion
+      ? "Offline + 24kHz SFX"
+      : "Offline Demo";
   $("modeBadge").textContent = `${voiceTag} (${appData.capabilities.model || "local"})`;
+
+  if ($("screenlessBanner")) $("screenlessBanner").hidden = !isImmersion;
+  if ($("immersionSimBar")) $("immersionSimBar").hidden = !isImmersion;
+  if (isImmersion) {
+    renderSfxPills(state.session.reply?.sfx || []);
+  }
+  $("textInput").placeholder = isImmersion
+    ? "模拟宝宝开口说中文或叠词（如：狗狗 / 汪汪 / 苹果 / 不要）…"
+    : "也可以直接输入英文或中文和 Sparky 聊天（回车发送）…";
 
   renderHighlightedBubble(state.session.reply?.text);
 
   // Active Playlet Banner
   const playlet = state.session.active_playlet;
-  if (playlet) {
+  if (playlet && !isImmersion) {
     $("playletBanner").hidden = false;
     $("playletTitle").textContent = `🎲 ${playlet.title}`;
   } else {
     $("playletBanner").hidden = true;
   }
 
-  // Controllable Floating Visual Cards (形态 A)
-  const cards = state.session.ui_cards || [];
+  // Controllable Floating Visual Cards (形态 A — strictly disabled in Core B screenless mode)
+  const cards = isImmersion ? [] : (state.session.ui_cards || []);
   const tray = $("cardTray");
   tray.replaceChildren();
-  $("cardsArea").hidden = cards.length === 0;
+  $("cardsArea").hidden = isImmersion || cards.length === 0;
   for (const card of cards) {
     const btn = document.createElement("button");
     btn.type = "button";
@@ -145,11 +210,15 @@ function renderInspector() {
   for (const p of appData.profiles) {
     const opt = document.createElement("option");
     opt.value = p.id;
-    opt.textContent = `${p.name} (Session ${p.session_num})`;
+    const tag = p.core_mode === "audio_immersion" ? "Core B·无屏" : "Core A·双语";
+    opt.textContent = `${p.name} [${tag} · S${p.session_num}]`;
     opt.selected = p.id === state.profile.id;
     sel.append(opt);
   }
+  const isImmersion = state.core_mode === "audio_immersion";
+  if ($("coreModeSelect")) $("coreModeSelect").value = state.core_mode || "bilingual_bridge";
   $("langModeSelect").value = state.language_mode || "bilingual";
+  $("langModeSelect").disabled = isImmersion;
 
   // 2. SessionFocus
   const focus = state.inspector?.focus || {};
@@ -160,6 +229,7 @@ function renderInspector() {
   const focusBox = $("focusSummary");
   focusBox.replaceChildren();
   for (const line of [
+    `当前激活内核: ${isImmersion ? "Core B · 无屏纯语音沉浸 (2-4岁)" : "Core A · 英语桥接伴学 (5-8岁)"}`,
     `节奏档位: ${focus.rhythm_mode || "—"}`,
     `当前主攻单元: ${focus.active_unit?.title || "—"}`,
     `本轮候选目标: ${targetsTxt}`,
@@ -257,7 +327,9 @@ function renderInspector() {
     pre.textContent = JSON.stringify(
       {
         child: tr.user_text,
+        source: tr.source,
         sparky: tr.reply_text,
+        sfx: tr.meta?.sfx_played,
         observations: tr.meta?.applied_observations,
         delivery: tr.delivery?.delivery,
         timing: tr.timing,
@@ -276,6 +348,24 @@ function renderAll() {
   updateMicButton();
 }
 
+function armDoraSilenceTimerIfNeeded() {
+  clearDoraSilenceTimer();
+  const state = appData.state;
+  if (!state || state.core_mode !== "audio_immersion") return;
+  if (!voice.active || !voice.handsFree || player.speaking || voice.processingTurn) return;
+  if ($("autoDoraSilenceToggle") && !$("autoDoraSilenceToggle").checked) return;
+  if (consecutiveAutoSilenceTurns >= 2) return;
+
+  const waitMs = state.inspector?.focus?.silence_wait_ms || 2800;
+  doraSilenceTimer = setTimeout(() => {
+    doraSilenceTimer = null;
+    if (!voice.active || !voice.handsFree || player.speaking || voice.processingTurn) return;
+    if (voice.speechStartedAt > 0) return;
+    consecutiveAutoSilenceTurns += 1;
+    sendTurn("", false, "silence_timeout");
+  }, waitMs);
+}
+
 const player = new PcmStreamPlayer({
   onSpeakingChange: speaking => {
     if (!speaking) {
@@ -283,10 +373,12 @@ const player = new PcmStreamPlayer({
       if (voice.active) {
         setStageVisual("listening");
         voice.setProcessing(false);
+        armDoraSilenceTimerIfNeeded();
       } else {
         setStageVisual("idle");
       }
     } else {
+      clearDoraSilenceTimer();
       setStageVisual("speaking");
     }
     updateMicButton();
@@ -306,22 +398,27 @@ const player = new PcmStreamPlayer({
 const voice = new VoiceController({
   player,
   onUtterance: async (audioB64, media, vadMs) => {
-    await sendTurn({ audio: audioB64, media, vadMs }, true);
+    consecutiveAutoSilenceTurns = 0;
+    await sendTurn({ audio: audioB64, media, vadMs }, true, "speech");
   },
   onBargeIn: () => {
+    consecutiveAutoSilenceTurns = 0;
     cancelInFlightTurn();
     status("检测到你开口，已立即打断 Sparky 并继续听你说…");
   },
   onMicLevel: level => {
+    if (level > 0.12) clearDoraSilenceTimer();
     if (!player.speaking) {
       document.documentElement.style.setProperty("--energy-scale", (1 + level * 0.28).toFixed(2));
     }
   },
   onStateChange: st => {
+    if (st === "idle") clearDoraSilenceTimer();
     if (!player.speaking) setStageVisual(st);
     updateMicButton();
   },
   onError: err => {
+    clearDoraSilenceTimer();
     status(err.message || "麦克风状态异常。");
     updateMicButton();
   },
@@ -329,8 +426,11 @@ const voice = new VoiceController({
 
 function updateMicButton() {
   const btn = $("micBtn");
+  const isImmersion = appData.state?.core_mode === "audio_immersion";
   if (!appData.capabilities.voice_enabled) {
-    btn.textContent = "🎙 未配置 OpenAI Key (当前可用文字体验)";
+    btn.textContent = isImmersion
+      ? "🎙 未配置 OpenAI Key (可用下方奶音/留白按钮与文字加合成音效体验)"
+      : "🎙 未配置 OpenAI Key (当前可用文字体验)";
     btn.disabled = true;
     return;
   }
@@ -348,6 +448,7 @@ function updateMicButton() {
 }
 
 function cancelInFlightTurn() {
+  clearDoraSilenceTimer();
   player.stop(true);
   if (activeAbort) {
     activeAbort.abort();
@@ -371,11 +472,13 @@ async function refreshTraces() {
   } catch {}
 }
 
-async function sendTurn(input, isAudioPayload = false) {
+async function sendTurn(input, isAudioPayload = false, signal = "speech") {
   const pid = appData.state?.profile?.id;
   if (!pid) return;
+  if (signal !== "silence_timeout") consecutiveAutoSilenceTurns = 0;
   cancelInFlightTurn();
 
+  const isImmersion = appData.state?.core_mode === "audio_immersion";
   const turnId = crypto.randomUUID();
   activeTurnId = turnId;
   const abortCtrl = new AbortController();
@@ -385,19 +488,31 @@ async function sendTurn(input, isAudioPayload = false) {
   const startedAt = performance.now();
   let firstAudioRecorded = false;
   let streamingSentences = [];
+  let liveSfxIds = [];
   const receipts = pendingReceipts.splice(0, pendingReceipts.length);
 
   const payload = {
     profile: pid,
     turn: turnId,
-    want_audio: Boolean(appData.capabilities.voice_enabled),
+    signal,
+    want_audio: Boolean(appData.capabilities.voice_enabled || isImmersion),
     receipts,
-    ...(isAudioPayload ? { audio: input.audio, media: input.media } : { text: String(input) }),
+    ...(isAudioPayload
+      ? { audio: input.audio, media: input.media }
+      : signal === "speech"
+        ? { text: String(input) }
+        : {}),
   };
 
   if (!isAudioPayload) {
     $("heardPill").hidden = false;
-    $("heardPill").textContent = `你说："${input}"`;
+    if (signal === "babble") {
+      $("heardPill").textContent = "🫧 宝宝开心发声/笑声（无识别词 → 触发情绪接纳与示范）";
+    } else if (signal === "silence_timeout") {
+      $("heardPill").textContent = "🤫 宝宝安静倾听 3秒（触发朵拉式自问自答续演）";
+    } else {
+      $("heardPill").textContent = `你说："${input}"`;
+    }
   }
   setStageVisual("thinking");
   status(isAudioPayload ? "正在识别语音…" : "Sparky 正在思考…");
@@ -416,15 +531,23 @@ async function sendTurn(input, isAudioPayload = false) {
       ev => {
         if (ev.type === "transcript") {
           $("heardPill").hidden = false;
-          $("heardPill").textContent = `听到你说："${ev.text}"`;
+          $("heardPill").textContent = ev.text ? `听到你说："${ev.text}"` : "听到宝宝发声…";
           status("Sparky 正在接话…");
+        } else if (ev.type === "signal_promoted") {
+          $("heardPill").hidden = false;
+          $("heardPill").textContent = "🫧 检测到宝宝奶音/笑声（无须重说，直接欢乐回应！）";
         } else if (ev.type === "empty") {
           status(ev.message || "没听清，再说一次吧。");
           voice.setProcessing(false);
           setStageVisual(voice.active ? "listening" : "idle");
+        } else if (ev.type === "sfx") {
+          if (ev.sfx && !liveSfxIds.includes(ev.sfx)) {
+            liveSfxIds.push(ev.sfx);
+            renderSfxPills(liveSfxIds);
+          }
         } else if (ev.type === "sentence") {
-          streamingSentences.push(ev.text);
-          renderHighlightedBubble(streamingSentences.join(" "));
+          if (ev.text) streamingSentences.push(ev.text);
+          if (streamingSentences.length) renderHighlightedBubble(streamingSentences.join(" "));
         } else if (ev.type === "audio_pcm") {
           if (!firstAudioRecorded) {
             firstAudioRecorded = true;
@@ -445,7 +568,7 @@ async function sendTurn(input, isAudioPayload = false) {
         } else if (ev.type === "state") {
           appData.state = ev.state;
           player.attachReplyId(ev.state.session.reply.id);
-          if (!appData.capabilities.voice_enabled) {
+          if (!appData.capabilities.voice_enabled && !firstAudioRecorded) {
             apiJson("/api/delivery", {
               profile: pid,
               reply: ev.state.session.reply.id,
@@ -467,6 +590,7 @@ async function sendTurn(input, isAudioPayload = false) {
       if (!player.speaking) {
         voice.setProcessing(false);
         setStageVisual(voice.active ? "listening" : "idle");
+        armDoraSilenceTimerIfNeeded();
       }
       await refreshTraces();
     }
@@ -480,14 +604,15 @@ async function sendTurn(input, isAudioPayload = false) {
 
 async function speakCurrentReply() {
   const pid = appData.state?.profile?.id;
-  const replyId = appData.state?.session?.reply?.id;
-  if (!pid || !replyId || !appData.capabilities.voice_enabled) return;
+  const reply = appData.state?.session?.reply;
+  const hasSfx = Boolean(reply?.sfx?.length);
+  if (!pid || !reply?.id || (!appData.capabilities.voice_enabled && !hasSfx)) return;
 
   cancelInFlightTurn();
   const abortCtrl = new AbortController();
   activeAbort = abortCtrl;
-  player.beginTurn(replyId);
-  status("正在合成 Sparky 的开场语音…");
+  player.beginTurn(reply.id);
+  status(appData.capabilities.voice_enabled ? "正在合成 Sparky 的语音与声音剧场…" : "正在播放 24kHz 声音锚点音效…");
 
   try {
     const res = await fetch("/api/speech", {
@@ -529,7 +654,7 @@ async function triggerNextSession() {
     $("heardPill").hidden = true;
     renderAll();
     status(`已进入 Session ${res.state.session.session_num}！注意看 Sparky 如何结合上场记忆和熟词主动打招呼。`);
-    if (appData.capabilities.voice_enabled) {
+    if (appData.capabilities.voice_enabled || res.state.session.reply?.sfx?.length) {
       await speakCurrentReply();
     } else {
       setStageVisual("idle");
@@ -575,12 +700,27 @@ $("micBtn").onclick = async () => {
 };
 
 $("replayBtn").onclick = () => {
-  if (appData.capabilities.voice_enabled) {
+  player.ensureContext();
+  if (appData.capabilities.voice_enabled || appData.state?.session?.reply?.sfx?.length) {
     speakCurrentReply();
   } else {
     status("离线演示模式下未启用云端语音合成。");
   }
 };
+
+if ($("simBabbleBtn")) {
+  $("simBabbleBtn").onclick = () => {
+    player.ensureContext();
+    sendTurn("", false, "babble");
+  };
+}
+
+if ($("simSilenceBtn")) {
+  $("simSilenceBtn").onclick = () => {
+    player.ensureContext();
+    sendTurn("", false, "silence_timeout");
+  };
+}
 
 $("textForm").onsubmit = ev => {
   ev.preventDefault();
@@ -635,6 +775,42 @@ $("newReturningBtn").onclick = async () => {
   status("已加载回归老朋友 Maya (Session 2，已解锁第2单元『我喜欢…』且带恐龙记忆)！");
   if (appData.capabilities.voice_enabled) speakCurrentReply();
 };
+
+if ($("newImmersionBtn")) {
+  $("newImmersionBtn").onclick = async () => {
+    cancelInFlightTurn();
+    player.ensureContext();
+    const name = window.prompt("输入低龄无屏沉浸测试宝宝昵称：", "团团");
+    if (name === null) return;
+    const res = await apiJson("/api/profile", { op: "create", name: name || "团团", preset: "immersion_toddler" });
+    appData.profiles = res.profiles;
+    appData.state = res.state;
+    appData.traces = res.traces;
+    localStorage.setItem("sparky.v2.profile", res.state.profile.id);
+    $("heardPill").hidden = true;
+    renderAll();
+    status("已创建 2-4岁无屏纯语音沉浸画像（Core B）：全中文母语韵律 + 24kHz 声音锚点 + 朵拉式三路兜底！");
+    speakCurrentReply();
+  };
+}
+
+if ($("coreModeSelect")) {
+  $("coreModeSelect").onchange = async () => {
+    const pid = appData.state?.profile?.id;
+    if (!pid) return;
+    cancelInFlightTurn();
+    const targetCore = $("coreModeSelect").value;
+    const res = await apiJson("/api/memory", { profile: pid, op: "set_core", value: targetCore });
+    appData.state = res.state;
+    appData.profiles = appData.profiles.map(p => (p.id === pid ? { ...p, core_mode: res.state.core_mode } : p));
+    renderAll();
+    status(
+      res.state.core_mode === "audio_immersion"
+        ? "已无缝切换至 Core B（2-4岁无屏纯语音沉浸核）！底层已掌握词汇账本与长期记忆完整保留。"
+        : "已无缝切换至 Core A（5-8岁英语桥接核）！底层沉浸习得的词汇账本已直接继承。"
+    );
+  };
+}
 
 $("deleteProfileBtn").onclick = async () => {
   const pid = appData.state?.profile?.id;

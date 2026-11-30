@@ -1,5 +1,7 @@
-"""Split spoken reply into natural TTS sentence chunks without breaking Chinese quotes."""
+"""Split spoken reply into natural TTS sentence chunks while preserving [SFX:...] audio cues."""
 from __future__ import annotations
+
+from . import sfx
 
 
 def weighted_len(text: str) -> int:
@@ -30,14 +32,27 @@ def split_sentences(text: str) -> list[str]:
     if tail:
         parts.append(tail)
 
-    # Merge ultra-short opener like "Hey!" or "Ooh!" with the next sentence so TTS prosody flows naturally.
-    if len(parts) > 1 and weighted_len(parts[0]) <= 16:
-        parts[:2] = [f"{parts[0]} {parts[1]}".strip()]
+    # Merge ultra-short opener (or standalone [SFX:...] prefix) with the next sentence so prosody flows naturally.
+    while len(parts) > 1:
+        first_clean, _ = sfx.extract_sfx_tags(parts[0])
+        if not first_clean or weighted_len(first_clean) <= 16:
+            parts[:2] = [f"{parts[0]} {parts[1]}".strip()]
+        else:
+            break
     return parts
 
 
 def make_segments(text: str) -> list[dict]:
-    return [
-        {"index": idx, "text": part, "delivery": "pending"}
-        for idx, part in enumerate(split_sentences(text))
-    ]
+    out: list[dict] = []
+    for raw_part in split_sentences(text):
+        clean_part, sfx_ids = sfx.extract_sfx_tags(raw_part)
+        if not clean_part and not sfx_ids:
+            continue
+        out.append({
+            "index": len(out),
+            "text": clean_part,
+            "audio_script": raw_part,
+            "sfx": sfx_ids,
+            "delivery": "pending",
+        })
+    return out

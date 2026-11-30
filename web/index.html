@@ -17,6 +17,7 @@
           <span class="spark" aria-hidden="true">✦</span>
           <strong>Sparky</strong>
           <span class="badge" id="sessionBadge">Session 1</span>
+          <span class="badge core-badge" id="coreBadge">Core A · 双语桥接</span>
           <span class="badge subtle" id="modeBadge">Loading…</span>
         </div>
         <div class="topbar-actions">
@@ -55,6 +56,11 @@
           </div>
         </section>
 
+        <section class="screenless-banner" id="screenlessBanner" hidden>
+          <span class="screenless-tag">🎧 无屏纯语音沉浸模式（已屏蔽视觉词卡，纯靠声音剧场与韵律建立词义锚点）</span>
+          <div class="sfx-pill-list" id="sfxPillList"></div>
+        </section>
+
         <section class="cards-area" id="cardsArea" hidden>
           <div class="area-caption">✦ Sparky 的双语灵感卡（说出或点击卡片均可互动）</div>
           <div class="card-tray" id="cardTray"></div>
@@ -72,6 +78,15 @@
             <label class="toggle-chip" title="连续免按键自动收音并支持开口打断；嘈杂环境可取消勾选改为手动点击说话">
               <input type="checkbox" id="handsFreeToggle" checked>
               <span>免按键连续听 + 开口打断</span>
+            </label>
+          </div>
+          <div class="immersion-sim-bar" id="immersionSimBar" hidden>
+            <span class="sim-label">👶 无屏低龄信号：</span>
+            <button type="button" id="simBabbleBtn" class="btn secondary small">🫧 模拟宝宝奶音/笑声 (Babble)</button>
+            <button type="button" id="simSilenceBtn" class="btn secondary small">🤫 模拟 3秒安静留白续演 (Silence)</button>
+            <label class="toggle-chip small-chip" title="连续语音监听时，若宝宝满 3 秒安静倾听未开口，Sparky 自动温柔自问自答推进">
+              <input type="checkbox" id="autoDoraSilenceToggle" checked>
+              <span>3秒留白自动续演</span>
             </label>
           </div>
           <p class="status-line" id="statusLine" role="status"></p>
@@ -96,19 +111,26 @@
           <button type="button" id="deleteProfileBtn" class="btn danger-ghost small">删除</button>
         </div>
         <div class="btn-grid">
-          <button type="button" id="newFreshBtn" class="btn secondary small">+ 零基础新画像 (S1)</button>
+          <button type="button" id="newFreshBtn" class="btn secondary small">+ 5-8岁双语新画像 (Core A)</button>
           <button type="button" id="newReturningBtn" class="btn secondary small">+ 恐龙迷老朋友 Maya (S2)</button>
         </div>
+        <button type="button" id="newImmersionBtn" class="btn secondary small full-width">+ 👶 2-4岁无屏纯语音沉浸 团团 (Core B)</button>
         <button type="button" id="nextSessionBtn" class="btn accent full-width">⏭ 结束本场 → 归档记忆并开启下一场 (Next Session)</button>
       </section>
 
       <section class="insp-card">
         <div class="row-between">
-          <h3>2. 当轮教学切片 (SessionFocus)</h3>
+          <h3>2. 教学内核与当轮切片 (SessionFocus)</h3>
           <select id="langModeSelect" class="small-select" title="持续语言偏好">
             <option value="bilingual">双语自然引导</option>
             <option value="english">仅说英语</option>
             <option value="chinese">中文优先</option>
+          </select>
+        </div>
+        <div class="profile-row">
+          <select id="coreModeSelect" aria-label="切换教学内核">
+            <option value="bilingual_bridge">Core A · 5-8岁英语桥接核 (Bilingual Bridge)</option>
+            <option value="audio_immersion">Core B · 2-4岁无屏纯语音沉浸核 (Audio Immersion)</option>
           </select>
         </div>
         <div id="focusSummary" class="kv-box"></div>

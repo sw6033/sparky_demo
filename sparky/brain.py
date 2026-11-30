@@ -214,11 +214,11 @@ def stream_turn(user_text: str, turn_ctx: dict) -> Iterator[tuple]:
             )
 
 
-def request_json_sync(system_prompt: str, user_obj: dict, max_tokens: int = 350) -> dict | None:
+def request_json_sync(system_prompt: str, user_obj: dict, max_tokens: int = 350, json_mode: bool = False) -> dict | None:
     url, model, key = model_config()
     if not url:
         return None
-    body = {
+    body: dict = {
         "model": model,
         "temperature": 0.35,
         "max_tokens": max_tokens,
@@ -227,6 +227,8 @@ def request_json_sync(system_prompt: str, user_obj: dict, max_tokens: int = 350)
             {"role": "user", "content": json.dumps(user_obj, ensure_ascii=False)},
         ],
     }
+    if json_mode:
+        body["response_format"] = {"type": "json_object"}
     headers = {"Content-Type": "application/json"}
     if key:
         headers["Authorization"] = f"Bearer {key}"
@@ -310,7 +312,7 @@ def dream_consolidate(
         "learner_stats": learner_stats,
         "next_focus": next_focus,
     }
-    res = request_json_sync(DREAM_PROMPT, payload, max_tokens=650)
+    res = request_json_sync(DREAM_PROMPT, payload, max_tokens=1100, json_mode=True)
     if not res or not isinstance(res, dict):
         return None
     if isinstance(res.get("next_opening"), dict) and isinstance(res["next_opening"].get("opening"), str):

@@ -343,8 +343,9 @@ class SparkyHandler(BaseHTTPRequestHandler):
             pid = _str(body, "profile", 64)
             state = store.start_next_session(
                 pid,
-                summarizer=brain.summarize_session,
-                opening_generator=brain.generate_session_opening,
+                summarizer=brain.summarize_session if not brain.configured() else None,
+                opening_generator=brain.generate_session_opening if not brain.configured() else None,
+                dreamer=brain.dream_consolidate if brain.configured() else None,
             )
             return self.respond_json(
                 200,
@@ -421,11 +422,17 @@ def make_server(
     curriculum: Curriculum | None = None,
     speech_key: str = "",
     prewarm: bool = False,
+    idle_dream_seconds: float | None = None,
 ) -> SparkyServer:
     curr = curriculum or Curriculum()
     srv = SparkyServer(("127.0.0.1", port), SparkyHandler)
     srv.curriculum = curr
-    srv.store = Store(db_path, curr)
+    srv.store = Store(
+        db_path,
+        curr,
+        idle_dream_seconds=idle_dream_seconds,
+        default_dreamer=brain.dream_consolidate if brain.configured() else None,
+    )
     srv.speech_key = speech_key
     srv.prewarm = prewarm
     return srv
@@ -460,7 +467,8 @@ def main() -> None:
         os.environ["OPENAI_API_KEY"] = ""
         os.environ["SPARKY_MODEL_URL"] = ""
 
-    srv = make_server(args.port, args.db, Curriculum(args.curriculum), speech_key=key, prewarm=bool(key))
+    idle_sec = float(os.getenv("SPARKY_DREAM_IDLE_SEC", "300"))
+    srv = make_server(args.port, args.db, Curriculum(args.curriculum), speech_key=key, prewarm=bool(key), idle_dream_seconds=idle_sec)
     mode_label = "OpenAI Streaming Cascade (ASR -> GPT-4.1 -> PCM TTS)" if key else "Local Offline Fallback"
     print(f"Sparky POC v2 running at http://127.0.0.1:{srv.server_port}  [{mode_label}]", flush=True)
     try:

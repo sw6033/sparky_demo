@@ -266,6 +266,86 @@
       ]
     },
     {
+      "id": "dream-supersedes-contradiction-and-strips-roleplay",
+      "mode": "offline",
+      "steps": [
+        {"op": "fixture", "user": "My toy fox is named Blue.", "reply": "Blue is a cute fox!", "meta": {"memory_notes": ["Toy fox is named Blue"]}},
+        {"op": "fixture", "user": "Let's pretend I am a space pirate!", "reply": "Aye aye captain!", "meta": {"move": "playlet_turn", "memory_notes": ["Is a space pirate captain"]}},
+        {"op": "fixture", "user": "Oops, I meant my toy fox is named Scout, not Blue.", "reply": "Got it, Scout!", "meta": {"memory_notes": ["Toy fox is named Scout"]}},
+        {
+          "op": "dream",
+          "checks": [
+            ["facts", "eq", ["Toy fox is named Scout"]],
+            ["memory.snapshot_version", "eq", 1]
+          ]
+        },
+        {
+          "op": "next_session",
+          "checks": [
+            ["session.session_num", "eq", 2],
+            ["facts", "eq", ["Toy fox is named Scout"]],
+            ["session.reply.text", "none_text", ["Blue", "space pirate"]]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "dream-core-profile-survives-daily-trivia",
+      "mode": "offline",
+      "steps": [
+        {"op": "add_fact", "text": "Has a golden retriever named DouDou"},
+        {"op": "fixture", "user": "I ate noodles for lunch.", "reply": "Yum!", "meta": {"memory_notes": ["Ate noodles for lunch"]}},
+        {"op": "fixture", "user": "I saw a cloud outside.", "reply": "Fluffy!", "meta": {"memory_notes": ["Saw a cloud outside"]}},
+        {"op": "fixture", "user": "I drank milk for breakfast.", "reply": "Nice!", "meta": {"memory_notes": ["Drank milk for breakfast"]}},
+        {
+          "op": "dream",
+          "checks": [
+            ["facts", "contains", "Has a golden retriever named DouDou"]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "dream-tombstone-blocks-resurrection-and-pii",
+      "mode": "offline",
+      "steps": [
+        {"op": "fixture", "user": "I built a secret fort in Cedar Woods!", "reply": "Cool fort!", "meta": {"memory_notes": ["Built a secret fort in Cedar Woods"]}},
+        {"op": "fixture", "user": "My address is 742 Evergreen Road and phone is 415-555-0199.", "reply": "Let's keep addresses private!", "meta": {"memory_notes": ["Lives at 742 Evergreen Road", "Phone 415-555-0199"]}},
+        {"op": "remove_fact", "text": "Built a secret fort in Cedar Woods"},
+        {
+          "op": "dream",
+          "checks": [
+            ["facts", "eq", []]
+          ]
+        },
+        {
+          "op": "next_session",
+          "checks": [
+            ["session.reply.text", "none_text", ["Cedar Woods", "secret fort", "Evergreen", "415-555"]]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "dream-resolves-discussed-open-thread",
+      "mode": "offline",
+      "preset": "returning_dino",
+      "steps": [
+        {
+          "op": "fixture",
+          "user": "Chomper the Lego T-Rex went on a wild volcano adventure today!",
+          "reply": "Whoa, Chomper conquered a volcano!",
+          "meta": {"move": "companionship_only"}
+        },
+        {
+          "op": "dream",
+          "checks": [
+            ["memory.active_threads", "eq", []]
+          ]
+        }
+      ]
+    },
+    {
       "id": "online-warmup-then-teaching",
       "mode": "online",
       "steps": [

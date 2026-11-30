@@ -210,6 +210,8 @@ def run_case(case: dict, store: Store, run_judge: bool = False) -> dict:
             facts = store.public_state(profile)["inspector"]["memory"]["facts"]
             fact_id = next(fact["id"] for fact in facts if fact["text"] == step["text"])
             store.mutate_memory(profile, operation, fact_id)
+        elif operation == "dream":
+            store.run_dream(profile, dreamer=brain.dream_consolidate if case["mode"] == "online" else None)
         else:
             raise ValueError(f"Unknown step operation: {operation}")
 
@@ -315,6 +317,7 @@ def build_report(mode: str, dataset: dict, curriculum: Curriculum, results: list
                 ("companion", brain.SYSTEM_PROMPT),
                 ("summary", brain.SUMMARY_PROMPT),
                 ("opening", brain.OPENING_PROMPT),
+                ("dream", brain.DREAM_PROMPT),
             )
         },
         "timing": _timing_summary(results),

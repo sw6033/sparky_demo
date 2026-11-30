@@ -16,6 +16,7 @@ PROMPT_DIR = Path(__file__).resolve().parent / "prompts"
 SYSTEM_PROMPT = (PROMPT_DIR / "companion_system.md").read_text(encoding="utf-8").strip()
 OPENING_PROMPT = (PROMPT_DIR / "session_opening.md").read_text(encoding="utf-8").strip()
 SUMMARY_PROMPT = (PROMPT_DIR / "session_summary.md").read_text(encoding="utf-8").strip()
+DREAM_PROMPT = (PROMPT_DIR / "dream_consolidate.md").read_text(encoding="utf-8").strip()
 
 META_DELIMITER = "---META---"
 DEFAULT_MODEL = "gpt-4.1"
@@ -253,6 +254,57 @@ def summarize_session(session_num: int, turns: list[dict], mem: dict) -> dict | 
         "open_threads": [str(x)[:120] for x in res.get("open_threads", []) if isinstance(x, str)][:2],
         "practiced_zh": [str(x)[:24] for x in res.get("practiced_zh", []) if isinstance(x, str)][:8],
     }
+
+
+def dream_consolidate(
+    session_num: int,
+    current_memory: dict,
+    session_turns: list[dict],
+    learner_stats: dict,
+    next_focus: dict,
+) -> dict | None:
+    """Offline sleep-time consolidation: verify facts, resolve threads, update coach_playbook & pre-bake opening."""
+    compact_turns = [
+        {
+            "id": t["id"],
+            "move": t.get("move"),
+            "in_playlet": bool(t.get("move") == "playlet_turn" or (t.get("focus") or {}).get("rhythm_mode") == "playlet_active"),
+            "child": t["user_text"],
+            "sparky": t["reply_text"],
+        }
+        for t in session_turns[-25:]
+    ]
+    payload = {
+        "session_num": session_num,
+        "current_memory": {
+            "child_name": current_memory.get("child_name") or None,
+            "core_profile": [
+                {"id": x["id"], "text": x["text"]}
+                for x in current_memory.get("core_profile", [])
+                if x.get("status", "active") == "active"
+            ],
+            "candidate_notes": [
+                {"text": c["text"], "turn_id": c.get("turn_id"), "in_playlet": bool(c.get("in_playlet"))}
+                for c in current_memory.get("candidate_notes", [])
+                if c.get("status", "pending") == "pending"
+            ],
+            "active_threads": [
+                {"id": th["id"], "text": th["text"], "created_session": th.get("created_session")}
+                for th in current_memory.get("active_threads", [])
+            ],
+            "coach_playbook": current_memory.get("coach_playbook", []),
+        },
+        "retractions": [r.get("text") for r in current_memory.get("retractions", [])],
+        "session_turns": compact_turns,
+        "learner_stats": learner_stats,
+        "next_focus": next_focus,
+    }
+    res = request_json_sync(DREAM_PROMPT, payload, max_tokens=650)
+    if not res or not isinstance(res, dict):
+        return None
+    if isinstance(res.get("next_opening"), dict) and isinstance(res["next_opening"].get("opening"), str):
+        res["next_opening"]["opening"] = _clean_spoken(res["next_opening"]["opening"])
+    return res
 
 
 def offline_turn(user_text: str, turn_ctx: dict) -> tuple[str, dict]:

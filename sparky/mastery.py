@@ -287,6 +287,7 @@ def compute_session_focus(
         "snowball_familiar_bank": snowball,
         "playlet": suggested_playlet,
         "allow_dynamic_interest_vocab": can_create_dynamic,
+        "coach_playbook": list((profile_state.get("memory") or {}).get("coach_playbook") or [])[:3],
         "scaffolding_principles": curriculum.pedagogy["scaffolding_principles"],
     }
 

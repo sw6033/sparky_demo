@@ -1,8 +1,9 @@
-"""SQLite persistence for learner profiles, multi-session turns, mastery, memory & POC presets."""
+"""SQLite persistence for learner profiles, multi-session turns, mastery, memory & Dreaming snapshots."""
 from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 import time
 import uuid
 from contextlib import contextmanager
@@ -52,10 +53,22 @@ def _new_session_state(session_num: int, opening_text: str, opening_cards: list[
 
 
 class Store:
-    def __init__(self, db_path: Path | str, curriculum: Curriculum):
+    def __init__(
+        self,
+        db_path: Path | str,
+        curriculum: Curriculum,
+        idle_dream_seconds: float | None = None,
+        default_dreamer: Callable | None = None,
+    ):
         self.path = Path(db_path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.curriculum = curriculum
+        self.idle_dream_seconds = idle_dream_seconds
+        self.default_dreamer = default_dreamer
+        self._dream_lock = threading.RLock()
+        self._dream_timers: dict[str, threading.Timer] = {}
+        self._closed = False
+
         with self._conn() as db:
             db.executescript(
                 """
@@ -92,6 +105,17 @@ class Store:
                     created_at REAL NOT NULL,
                     PRIMARY KEY(profile_id, turn_id)
                 );
+                CREATE TABLE IF NOT EXISTS memory_snapshots(
+                    profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+                    version INTEGER NOT NULL,
+                    session_num INTEGER NOT NULL,
+                    created_at REAL NOT NULL,
+                    source TEXT NOT NULL,
+                    snapshot_json TEXT NOT NULL,
+                    diff_json TEXT NOT NULL,
+                    prebaked_opening_json TEXT NOT NULL,
+                    PRIMARY KEY(profile_id, version)
+                );
                 """
             )
 
@@ -107,7 +131,49 @@ class Store:
             conn.close()
 
     def close(self) -> None:
-        pass
+        with self._dream_lock:
+            self._closed = True
+            for timer in self._dream_timers.values():
+                timer.cancel()
+            self._dream_timers.clear()
+
+    def _cancel_idle_dream_timer(self, pid: str) -> None:
+        with self._dream_lock:
+            timer = self._dream_timers.pop(pid, None)
+            if timer:
+                timer.cancel()
+
+    def _arm_idle_dream_timer(self, pid: str) -> None:
+        if self.idle_dream_seconds is None or self.idle_dream_seconds <= 0:
+            return
+        with self._dream_lock:
+            if self._closed:
+                return
+            prev = self._dream_timers.pop(pid, None)
+            if prev:
+                prev.cancel()
+            timer = threading.Timer(self.idle_dream_seconds, self._run_scheduled_dream, args=(pid,))
+            timer.daemon = True
+            self._dream_timers[pid] = timer
+            timer.start()
+
+    def _run_scheduled_dream(self, pid: str) -> None:
+        with self._dream_lock:
+            self._dream_timers.pop(pid, None)
+            if self._closed:
+                return
+        try:
+            self.run_dream(pid, dreamer=self.default_dreamer)
+        except Exception:
+            pass
+
+    def run_dream_async(self, pid: str, dreamer: Callable | None = None) -> threading.Thread:
+        """Spawn an out-of-band background Dreaming pass immediately (zero live turn latency)."""
+        self._cancel_idle_dream_timer(pid)
+        use_dreamer = dreamer if dreamer is not None else self.default_dreamer
+        worker = threading.Thread(target=self.run_dream, kwargs={"pid": pid, "dreamer": use_dreamer}, daemon=True)
+        worker.start()
+        return worker
 
     def list_profiles(self) -> list[dict]:
         with self._conn() as db:
@@ -158,9 +224,12 @@ class Store:
             "pat_hello_name": {**mastery.default_entry(), "stage": "practiced", "exposures": 2, "uses": 2, "spontaneous_uses": 1, "last_session": 1, "last_turn": 4, "last_outcome": "scaffolded_use"},
         }
         mem = memory.initial_memory(name)
-        mem["facts"] = [
-            {"id": "seed1", "text": f"{name} built a giant Lego T-Rex named Chomper", "session": 1},
-            {"id": "seed2", "text": "Loves dinosaurs and space rockets", "session": 1},
+        mem["core_profile"] = [
+            {"id": "seed1", "text": f"{name} built a giant Lego T-Rex named Chomper", "session": 1, "origin": "preset", "source_turn_ids": ["seed"], "status": "active"},
+            {"id": "seed2", "text": "Loves dinosaurs and space rockets", "session": 1, "origin": "preset", "source_turn_ids": ["seed"], "status": "active"},
+        ]
+        mem["active_threads"] = [
+            {"id": "seed_thr1", "text": "Ask if Chomper the Lego T-Rex went on any new adventures today", "created_session": 1, "source_turn_ids": ["seed"], "status": "open"},
         ]
         mem["episodic_summaries"] = [
             {
@@ -172,6 +241,7 @@ class Store:
                 "practiced_zh": ["你好", f"你好，我是{name}", "很好", "好朋友"],
             }
         ]
+        memory.sync_public_facts_projection(mem)
         opening = (
             f"你好, {name}! Welcome back, my 好朋友! "
             f"Did Chomper your Lego T-Rex go on any wild adventures since last time?"
@@ -187,6 +257,7 @@ class Store:
         }
 
     def delete_profile(self, pid: str) -> None:
+        self._cancel_idle_dream_timer(pid)
         with self._conn() as db:
             cur = db.execute("DELETE FROM profiles WHERE id = ?", (pid,))
             if cur.rowcount == 0:
@@ -196,10 +267,50 @@ class Store:
         row = db.execute("SELECT id, name, preset, created_at, state_json FROM profiles WHERE id = ?", (pid,)).fetchone()
         if not row:
             raise Missing("档案不存在。")
-        return row, json.loads(row["state_json"])
+        state = json.loads(row["state_json"])
+        state["memory"] = memory.ensure_memory_schema(state.get("memory"))
+        return row, state
 
     def _save(self, db: sqlite3.Connection, pid: str, state: dict) -> None:
         db.execute("UPDATE profiles SET state_json = ? WHERE id = ?", (_dump(state), pid))
+
+    def _all_profile_turns(self, pid: str, limit: int = 120) -> list[dict]:
+        with self._conn() as db:
+            self._load(db, pid)
+            rows = db.execute(
+                """
+                SELECT id, session_num, turn_index, created_at, user_text, source,
+                       reply_id, reply_text, move, ui_cards_json, meta_json, focus_json,
+                       delivery_json, timing_json
+                FROM turns
+                WHERE profile_id = ?
+                ORDER BY session_num ASC, turn_index ASC
+                """,
+                (pid,),
+            ).fetchall()
+        return [
+            {
+                "id": r["id"],
+                "session_num": r["session_num"],
+                "turn_index": r["turn_index"],
+                "created_at": r["created_at"],
+                "user_text": r["user_text"],
+                "source": r["source"],
+                "reply_id": r["reply_id"],
+                "reply_text": r["reply_text"],
+                "move": r["move"],
+                "ui_cards": json.loads(r["ui_cards_json"]),
+                "meta": json.loads(r["meta_json"]),
+                "focus": json.loads(r["focus_json"]),
+                "delivery": json.loads(r["delivery_json"]),
+                "timing": json.loads(r["timing_json"]),
+            }
+            for r in rows[-limit:]
+        ]
+
+    def _valid_turn_ids(self, db: sqlite3.Connection, pid: str) -> set[str]:
+        rows = db.execute("SELECT id FROM turns WHERE profile_id = ?", (pid,)).fetchall()
+        return {r["id"] for r in rows}
 
     def session_turns(self, pid: str, session_num: int | None = None, limit: int = 20) -> list[dict]:
         with self._conn() as db:
@@ -271,6 +382,51 @@ class Store:
             for r in rows
         ]
 
+    def memory_snapshots(self, pid: str) -> list[dict]:
+        """List Copy-on-Write consolidated L3 snapshots for inspection or rollback."""
+        with self._conn() as db:
+            self._load(db, pid)
+            rows = db.execute(
+                """
+                SELECT version, session_num, created_at, source, snapshot_json, diff_json, prebaked_opening_json
+                FROM memory_snapshots
+                WHERE profile_id = ?
+                ORDER BY version ASC
+                """,
+                (pid,),
+            ).fetchall()
+        return [
+            {
+                "version": r["version"],
+                "session_num": r["session_num"],
+                "created_at": r["created_at"],
+                "source": r["source"],
+                "snapshot": json.loads(r["snapshot_json"]),
+                "diff": json.loads(r["diff_json"]),
+                "prebaked_opening": json.loads(r["prebaked_opening_json"]),
+            }
+            for r in rows
+        ]
+
+    def rollback_memory_snapshot(self, pid: str, version: int) -> dict:
+        """Atomically restore a profile's memory state to an earlier verified snapshot version."""
+        self._cancel_idle_dream_timer(pid)
+        with self._conn() as db:
+            db.execute("BEGIN IMMEDIATE")
+            _, state = self._load(db, pid)
+            snap_row = db.execute(
+                "SELECT snapshot_json FROM memory_snapshots WHERE profile_id = ? AND version = ?",
+                (pid, version),
+            ).fetchone()
+            if not snap_row:
+                raise Missing(f"未找到记忆快照版本 v{version}。")
+            restored = memory.ensure_memory_schema(json.loads(snap_row["snapshot_json"]))
+            memory.sync_public_facts_projection(restored)
+            state["memory"] = restored
+            state["revision"] += 1
+            self._save(db, pid, state)
+        return self.public_state(pid)
+
     def public_state(self, pid: str) -> dict:
         with self._conn() as db:
             row, state = self._load(db, pid)
@@ -283,7 +439,6 @@ class Store:
         focus_preview = mastery.compute_session_focus(self.curriculum, deepcopy(state), "")
         turns = self.session_turns(pid, session["session_num"], limit=30)
 
-        # Collect unlocked/practiced stars for the kid-facing Companion Screen ribbon
         stars = []
         for u in progress["units"]:
             for t in u["targets"]:
@@ -304,6 +459,8 @@ class Store:
                 "stage": d.get("stage", "exposed"),
             })
 
+        mem_copy = deepcopy(state.get("memory", {}))
+        memory.sync_public_facts_projection(mem_copy)
         return {
             "profile": {
                 "id": row["id"],
@@ -333,7 +490,7 @@ class Store:
             "inspector": {
                 "focus": focus_preview,
                 "progress": progress,
-                "memory": deepcopy(state.get("memory", {})),
+                "memory": mem_copy,
             },
         }
 
@@ -373,12 +530,17 @@ class Store:
         session_num = state["active_session"]["session_num"]
         recent_turns = self.session_turns(pid, session_num, limit=10)
         focus = mastery.compute_session_focus(self.curriculum, deepcopy(state), user_text)
+        mem = state.get("memory", {})
+        extra_hotwords = [
+            *(d["zh"] for d in state.get("personal_lexicon", [])),
+            *(mem.get("asr_boost_words") or []),
+        ]
         return {
             "duplicate": False,
             "profile_name": row["name"],
             "state_snapshot": state,
             "focus": focus,
-            "memory": memory.context_snapshot(state.get("memory", {})),
+            "memory": memory.context_snapshot(mem),
             "recent_turns": [
                 {
                     "user": t["user_text"],
@@ -389,10 +551,7 @@ class Store:
                 for t in recent_turns[-8:]
             ],
             "last_reply_delivery": state["active_session"]["latest_reply"],
-            "hotwords": self.curriculum.asr_hotwords(
-                focus["active_unit"]["id"],
-                [d["zh"] for d in state.get("personal_lexicon", [])],
-            ),
+            "hotwords": self.curriculum.asr_hotwords(focus["active_unit"]["id"], extra_hotwords),
         }
 
     def commit_turn(
@@ -417,6 +576,7 @@ class Store:
             if existing:
                 return self.public_state(pid)
 
+            was_in_playlet = bool(state["active_session"].get("active_playlet") or focus.get("rhythm_mode") == "playlet_active")
             ui_cards, applied_obs = mastery.apply_turn_result(
                 self.curriculum,
                 state,
@@ -425,10 +585,14 @@ class Store:
                 segments=segs,
                 meta=meta,
             )
+            in_playlet = bool(was_in_playlet or state["active_session"].get("active_playlet") or meta.get("move") == "playlet_turn")
             added_facts = memory.apply_memory_notes(
                 state.setdefault("memory", memory.initial_memory()),
                 meta,
                 state["active_session"]["session_num"],
+                turn_id=turn_id,
+                user_text=user_text,
+                in_playlet=in_playlet,
             )
             if state["memory"].get("child_name") and row["name"] in {"Leo", "小朋友", "New Kid"}:
                 db.execute("UPDATE profiles SET name = ? WHERE id = ?", (state["memory"]["child_name"], pid))
@@ -477,6 +641,8 @@ class Store:
                 ),
             )
             self._save(db, pid, state)
+
+        self._arm_idle_dream_timer(pid)
         return self.public_state(pid)
 
     def record_delivery(self, pid: str, reply_id: str, status: str, segment: int | None = None) -> None:
@@ -526,35 +692,175 @@ class Store:
             merged = {**json.loads(row["timing_json"]), **metrics}
             db.execute("UPDATE turns SET timing_json = ? WHERE id = ?", (_dump(merged), turn_id))
 
+    def run_dream(
+        self,
+        pid: str,
+        dreamer: Callable[[int, dict, list[dict], dict, dict], dict | None] | None = None,
+        summarizer: Callable[[int, list[dict], dict], dict | None] | None = None,
+        opening_generator: Callable[[dict, dict], tuple[str, list[str]]] | None = None,
+    ) -> dict | None:
+        """Execute out-of-band Copy-on-Write Dreaming consolidation & pre-bake Session N+1 opening."""
+        self._cancel_idle_dream_timer(pid)
+        with self._conn() as db:
+            row, state = self._load(db, pid)
+        current_session_num = state["active_session"]["session_num"]
+        base_revision = state["revision"]
+        session_turns = self.session_turns(pid, current_session_num, limit=50)
+        if not session_turns:
+            return None
+        all_turns = self._all_profile_turns(pid, limit=120)
+
+        preview_next = deepcopy(state)
+        preview_next["active_session"] = _new_session_state(current_session_num + 1, "")
+        next_focus_hint = mastery.compute_session_focus(self.curriculum, preview_next, "")
+        learner_stats = memory.compute_learner_stats(all_turns)
+
+        dream_source = "offline_dream"
+        dream_payload: dict | None = None
+        override_episode: dict | None = None
+
+        if dreamer is not None:
+            try:
+                cand = dreamer(current_session_num, state["memory"], session_turns, learner_stats, next_focus_hint)
+                if isinstance(cand, dict):
+                    dream_payload = cand
+                    dream_source = "model_dream"
+            except Exception as exc:
+                diagnostics.note("dream_error", error=type(exc).__name__)
+
+        if dream_payload is None:
+            dream_payload = memory.offline_dream_consolidate(
+                current_session_num,
+                state["memory"],
+                session_turns,
+                all_turns,
+                state.get("mastery_ledger", {}),
+                state.get("personal_lexicon", []),
+            )
+            if summarizer is not None:
+                override_episode = summarizer(current_session_num, session_turns, state["memory"])
+                if override_episode:
+                    dream_source = "model_summary"
+
+        with self._conn() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row, latest_state = self._load(db, pid)
+            # Abort stale background dream if session already moved on or new turns committed concurrently
+            if (
+                latest_state["active_session"]["session_num"] != current_session_num
+                or latest_state["revision"] != base_revision
+            ):
+                return None
+
+            valid_turn_ids = self._valid_turn_ids(db, pid)
+            try:
+                consolidated_mem, diff = memory.validate_and_build_snapshot(
+                    latest_state["memory"],
+                    dream_payload,
+                    current_session_num,
+                    valid_turn_ids,
+                    all_turns,
+                    override_episode=override_episode,
+                )
+            except ValueError:
+                return None
+
+            # Pre-bake Session N+1 opening using consolidated memory snapshot
+            preview_after = deepcopy(latest_state)
+            preview_after["memory"] = consolidated_mem
+            preview_after["active_session"] = _new_session_state(current_session_num + 1, "")
+            next_focus = mastery.compute_session_focus(self.curriculum, preview_after, "")
+
+            opening_text = ""
+            card_ids: list[str] = []
+            retractions = consolidated_mem.get("retractions", [])
+
+            if opening_generator is not None:
+                opening_text, card_ids = opening_generator(memory.context_snapshot(consolidated_mem), next_focus)
+            elif isinstance(dream_payload.get("next_opening"), dict):
+                raw_op = str(dream_payload["next_opening"].get("opening", "")).strip()
+                if raw_op and not memory.is_retracted(raw_op, retractions) and not memory.contains_sensitive_pii(raw_op):
+                    opening_text = raw_op
+                    card_ids = [
+                        str(c) for c in (dream_payload["next_opening"].get("cards") or []) if isinstance(c, str)
+                    ][:2]
+
+            if not opening_text or memory.is_retracted(opening_text, retractions) or memory.contains_sensitive_pii(opening_text):
+                opening_text, card_ids = self._fallback_next_opening(row["name"], preview_after, next_focus)
+
+            prebaked = {
+                "for_session_num": current_session_num + 1,
+                "based_on_session": current_session_num,
+                "based_on_turn_count": len(session_turns),
+                "opening": opening_text,
+                "card_ids": card_ids[:2],
+            }
+            consolidated_mem["prebaked_next_opening"] = prebaked
+            latest_state["memory"] = consolidated_mem
+            latest_state["revision"] += 1
+
+            if latest_state["memory"].get("child_name") and row["name"] in {"Leo", "小朋友", "New Kid"}:
+                db.execute("UPDATE profiles SET name = ? WHERE id = ?", (latest_state["memory"]["child_name"], pid))
+
+            db.execute(
+                """
+                INSERT OR REPLACE INTO memory_snapshots(
+                    profile_id, version, session_num, created_at, source,
+                    snapshot_json, diff_json, prebaked_opening_json
+                ) VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    pid,
+                    consolidated_mem["snapshot_version"],
+                    current_session_num,
+                    time.time(),
+                    dream_source,
+                    _dump(consolidated_mem),
+                    _dump(diff),
+                    _dump(prebaked),
+                ),
+            )
+            self._save(db, pid, latest_state)
+            return prebaked
+
     def start_next_session(
         self,
         pid: str,
         summarizer: Callable[[int, list[dict], dict], dict | None] | None = None,
         opening_generator: Callable[[dict, dict], tuple[str, list[str]]] | None = None,
+        dreamer: Callable[[int, dict, list[dict], dict, dict], dict | None] | None = None,
     ) -> dict:
-        """Archive current session into episodic memory and launch Session N+1."""
+        """Launch Session N+1 instantaneously from pre-baked Dreaming cache (0ms), or consolidate on demand."""
+        self._cancel_idle_dream_timer(pid)
         with self._conn() as db:
             row, state = self._load(db, pid)
         current_session_num = state["active_session"]["session_num"]
         turns = self.session_turns(pid, current_session_num, limit=50)
 
-        episode = None
-        if turns and summarizer:
-            episode = summarizer(current_session_num, turns, state.get("memory", {}))
-        if not episode:
-            episode = memory.fallback_consolidate_session(
-                current_session_num,
-                turns,
-                state.get("mastery_ledger", {}),
-                state.get("personal_lexicon", []),
+        prebaked = state["memory"].get("prebaked_next_opening")
+        can_use_prebaked = (
+            isinstance(prebaked, dict)
+            and prebaked.get("for_session_num") == current_session_num + 1
+            and prebaked.get("based_on_turn_count") == len(turns)
+            and bool(prebaked.get("opening"))
+            and summarizer is None
+            and opening_generator is None
+        )
+
+        if turns and not can_use_prebaked:
+            use_dreamer = dreamer if (dreamer is not None or summarizer is None) else None
+            if use_dreamer is None and summarizer is None:
+                use_dreamer = self.default_dreamer
+            prebaked = self.run_dream(
+                pid,
+                dreamer=use_dreamer,
+                summarizer=summarizer,
+                opening_generator=opening_generator,
             )
 
         with self._conn() as db:
             db.execute("BEGIN IMMEDIATE")
             row, state = self._load(db, pid)
-            if turns:
-                memory.record_session_summary(state.setdefault("memory", memory.initial_memory()), episode)
-
             next_num = state["active_session"]["session_num"] + 1
             preview_state = deepcopy(state)
             preview_state["active_session"] = _new_session_state(next_num, "")
@@ -562,14 +868,20 @@ class Store:
 
             opening_text = ""
             card_ids: list[str] = []
-            if opening_generator:
-                opening_text, card_ids = opening_generator(
-                    memory.context_snapshot(state.get("memory", {})),
-                    next_focus,
-                )
-            if not opening_text:
-                opening_text, card_ids = self._fallback_next_opening(row["name"], state, next_focus)
+            pb = state["memory"].get("prebaked_next_opening")
+            if isinstance(pb, dict) and pb.get("for_session_num") == next_num and pb.get("opening"):
+                opening_text = pb["opening"]
+                card_ids = list(pb.get("card_ids") or [])[:2]
+            else:
+                if opening_generator:
+                    opening_text, card_ids = opening_generator(
+                        memory.context_snapshot(state.get("memory", {})),
+                        next_focus,
+                    )
+                if not opening_text:
+                    opening_text, card_ids = self._fallback_next_opening(row["name"], state, next_focus)
 
+            state["memory"]["prebaked_next_opening"] = None
             cards = [c for cid in card_ids[:2] if (c := self.curriculum.card_for(cid))]
             state["active_session"] = _new_session_state(next_num, opening_text, cards)
             state["revision"] += 1
@@ -578,30 +890,51 @@ class Store:
         return self.public_state(pid)
 
     def _fallback_next_opening(self, fallback_name: str, state: dict, next_focus: dict) -> tuple[str, list[str]]:
-        mem = state.get("memory", {})
+        mem = memory.ensure_memory_schema(state.get("memory", {}))
+        retractions = mem.get("retractions", [])
         name = mem.get("child_name") or fallback_name
         snowball = next_focus.get("snowball_familiar_bank", [])
         greet_zh = "你好" if any(s["zh"].startswith("你好") for s in snowball) else None
+
+        hook_memory = None
+        active_threads = [t["text"] for t in mem.get("active_threads", []) if not memory.is_retracted(t["text"], retractions)]
+        core_items = [c["text"] for c in mem.get("core_profile", []) if not memory.is_retracted(c["text"], retractions)]
         episodes = mem.get("episodic_summaries", [])
-        last_highlight = episodes[-1]["highlights"][0] if episodes and episodes[-1].get("highlights") else None
+        last_highlights = [
+            h for h in (episodes[-1].get("highlights") or [])
+            if not memory.is_retracted(h, retractions)
+        ] if episodes else []
+
+        if last_highlights:
+            hook_memory = last_highlights[0]
+        elif core_items:
+            hook_memory = core_items[-1]
+        elif active_threads:
+            hook_memory = active_threads[-1]
 
         prefix = f"{greet_zh}, {name}! " if greet_zh else f"Hey {name}, welcome back! "
-        if last_highlight:
-            body = f"I still remember what you shared last time ({last_highlight[:55]})! What's new with you today?"
+        if hook_memory:
+            body = f"I still remember what you shared last time ({hook_memory[:55]})! What's new with you today?"
         else:
             body = "So happy to hang out again! What fun thing happened today?"
         cards = ["voc_nihao"] if greet_zh else []
         return prefix + body, cards
 
     def mutate_memory(self, pid: str, op: str, value: str = "") -> dict:
+        self._cancel_idle_dream_timer(pid)
+        if op == "dream":
+            self.run_dream(pid, dreamer=self.default_dreamer)
+            return self.public_state(pid)
+
         with self._conn() as db:
             db.execute("BEGIN IMMEDIATE")
             _, state = self._load(db, pid)
             mem = state.setdefault("memory", memory.initial_memory())
+            session_num = state["active_session"]["session_num"]
             if op == "add_fact" and value.strip():
-                memory.apply_memory_notes(mem, {"memory_notes": [value.strip()]}, state["active_session"]["session_num"])
+                memory.add_manual_fact(mem, value.strip(), session_num)
             elif op == "remove_fact":
-                mem["facts"] = [f for f in mem.get("facts", []) if f["id"] != value]
+                memory.retract_fact(mem, value, session_num)
             elif op == "set_language" and value in {"bilingual", "english", "chinese"}:
                 state["language_mode"] = value
             state["revision"] += 1

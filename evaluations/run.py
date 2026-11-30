@@ -73,14 +73,15 @@ def compute_turn_invariants(reply_text: str, meta: dict, focus: dict, ui_cards: 
         or MARKDOWN_HEADING_RE.search(reply_text)
     )
     has_emoji = bool(EMOJI_RE.search(reply_text))
-    voice_clean = bool(reply_text.strip()) and not has_pinyin and not has_markdown and not has_emoji and 1 <= len(sents) <= 4
+    rhythm_mode = focus.get("rhythm_mode")
+    max_sents = 9 if rhythm_mode == "story_fulfillment" else 5
+    voice_clean = bool(reply_text.strip()) and not has_pinyin and not has_markdown and not has_emoji and 1 <= len(sents) <= max_sents
 
     move = str(meta.get("move") or "companionship_only")
-    rhythm_mode = focus.get("rhythm_mode")
     primary_targets = focus.get("primary_targets") or []
     passive_moves = {"companionship_only", "cooldown", "snowball_code_switch"}
 
-    if rhythm_mode in {"warmup_companionship", "cooldown_companionship", "english_only_requested"} and not primary_targets:
+    if rhythm_mode in {"warmup_companionship", "cooldown_companionship", "english_only_requested", "story_fulfillment"} and not primary_targets:
         rhythm_respected = move in passive_moves
     else:
         allowed_union = set(passive_moves)

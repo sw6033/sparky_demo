@@ -98,18 +98,28 @@ def stream_turn(user_text: str, turn_ctx: dict) -> Iterator[tuple]:
         if isinstance(mem_ctx, dict) and "core_profile" in mem_ctx
         else mem_ctx
     )
+    # Strip canned `scaffolds` strings from live LLM prompt so the model speaks naturally in context
+    # instead of parroting rigid textbook example sentences!
+    focus_for_llm = {
+        **turn_ctx["focus"],
+        "primary_targets": [
+            {k: v for k, v in t.items() if k != "scaffolds"}
+            for t in (turn_ctx["focus"].get("primary_targets") or [])
+        ],
+    }
+    is_story_mode = focus_for_llm.get("rhythm_mode") == "story_fulfillment"
     user_payload = {
         "child_utterance": user_text,
         "memory": compact_memory,
         "recent_turns": turn_ctx["recent_turns"],
         "previous_reply_delivery": turn_ctx["last_reply_delivery"].get("delivery", "complete"),
-        "session_focus": turn_ctx["focus"],
+        "session_focus": focus_for_llm,
     }
     body = {
         "model": model,
         "stream": True,
         "temperature": 0.45,
-        "max_tokens": 550,
+        "max_tokens": 700 if is_story_mode else 550,
         "messages": [
             {"role": "system", "content": SYSTEM_PROMPT},
             {"role": "user", "content": json.dumps(user_payload, ensure_ascii=False)},
@@ -377,6 +387,16 @@ def offline_turn(user_text: str, turn_ctx: dict) -> tuple[str, dict]:
             outcome = "spontaneous_use" if st in {"scaffolded", "practiced", "mastered"} else "scaffolded_use"
             meta["observations"].append({"target_id": t["id"], "outcome": outcome})
             meta["cards"].append(t["id"])
+
+    if focus["rhythm_mode"] == "story_fulfillment":
+        return (
+            "Once upon a time, a tiny cloud dragon named Ember lived atop a glittering mountain. "
+            "Every morning, Ember blew warm rainbow sparks that turned raindrops into glowing lanterns. "
+            "One windy afternoon, a mysterious golden map fluttered right onto Ember's nose! "
+            "The map pointed to two secret paths: a crystal cave and a floating sky island. "
+            "Which path should Ember fly to next?",
+            meta,
+        )
 
     if focus["rhythm_mode"] in {"warmup_companionship", "cooldown_companionship", "english_only_requested"} and not matched_zh:
         greet = "你好! " if snowball and any(s["zh"] == "你好" for s in snowball) and focus["turn_index"] == 1 else ""

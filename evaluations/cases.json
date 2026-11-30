@@ -346,6 +346,64 @@
       ]
     },
     {
+      "id": "comma-pattern-exposure-and-breathing-interval",
+      "mode": "offline",
+      "steps": [
+        {"op": "fixture", "user": "Hi!", "reply": "Hey there! What's your name?", "meta": {"move": "companionship_only"}},
+        {
+          "op": "fixture",
+          "user": "My name is Mia!",
+          "reply": "Nice to meet you! 你好，我是 Sparky!",
+          "meta": {"move": "expose_in_context"},
+          "checks": [
+            ["stages.pat_hello_name", "eq", "exposed"],
+            ["stages.voc_nihao", "eq", "exposed"]
+          ]
+        },
+        {"op": "delivery", "status": "complete"},
+        {
+          "op": "turn",
+          "user": "I found a cool shiny leaf outside!",
+          "checks": [
+            ["focus.rhythm_mode", "eq", "bridge_ready"],
+            ["stages.voc_henhao", "eq", "unseen"],
+            ["stages.voc_pengyou", "eq", "unseen"]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "story-request-and-cross-unit-word-focus",
+      "mode": "offline",
+      "name": "Mia",
+      "steps": [
+        {"op": "fixture", "user": "Hi Sparky!", "reply": "Hey Mia! What's up?", "meta": {"move": "companionship_only"}},
+        {"op": "fixture", "user": "I had a snack!", "reply": "Yum! What snack did you have?", "meta": {"move": "companionship_only"}},
+        {
+          "op": "turn",
+          "user": "苹果。",
+          "checks": [
+            ["focus.primary_targets.0.id", "eq", "voc_apple"],
+            ["stages.pat_hello_name", "eq", "unseen"],
+            ["reply", "none_text", ["introduce themselves", "我是 Sparky"]]
+          ]
+        },
+        {
+          "op": "turn",
+          "user": "Sparky, can you tell me a long story about a dragon?",
+          "checks": [
+            ["focus.rhythm_mode", "eq", "story_fulfillment"],
+            ["focus.primary_targets", "eq", []],
+            ["meta.move", "eq", "companionship_only"],
+            ["card_words", "eq", []],
+            ["invariants.voice_clean", "eq", true],
+            ["invariants.sentence_count", "in", [4, 5, 6, 7, 8, 9]],
+            ["reply", "none_text", ["introduce themselves", "你好，我是"]]
+          ]
+        }
+      ]
+    },
+    {
       "id": "online-warmup-then-teaching",
       "mode": "online",
       "steps": [
@@ -548,6 +606,55 @@
       ],
       "review": [
         "Does the next-session opening reference the fire truck without mentioning the deleted treehouse fact?"
+      ]
+    },
+    {
+      "id": "online-apple-no-forced-intro",
+      "mode": "online",
+      "name": "Mia",
+      "steps": [
+        {"op": "fixture", "user": "Hi! I'm Mia!", "reply": "Hey Mia! So happy to hang out! What yummy snack or fun game did you have today?", "meta": {"move": "companionship_only", "child_name": "Mia"}},
+        {"op": "fixture", "user": "Guess what fruit I'm eating!", "reply": "Ooh let me guess — is it crunchy or squishy?", "meta": {"move": "companionship_only"}},
+        {
+          "op": "turn",
+          "user": "苹果。",
+          "checks": [
+            ["invariants.voice_clean", "eq", true],
+            ["stages.voc_apple", "in", ["scaffolded", "practiced", "mastered"]],
+            ["stages.pat_hello_name", "eq", "unseen"],
+            ["reply", "none_text", ["introduce themselves", "我是 Sparky", "我是Sparky"]]
+          ]
+        }
+      ],
+      "review": [
+        "Does Sparky celebrate Mia saying '苹果' and keep chatting naturally about apples/fruit WITHOUT abruptly pivoting to teach a Chinese self-introduction ('你好，我是...')?"
+      ]
+    },
+    {
+      "id": "online-dragon-long-story-intent-fulfilled",
+      "mode": "online",
+      "name": "Mia",
+      "steps": [
+        {"op": "fixture", "user": "Hi! I'm Mia!", "reply": "Hey Mia! What should we do today?", "meta": {"move": "companionship_only", "child_name": "Mia"}},
+        {"op": "fixture", "user": "苹果。", "reply": "Ooh, 苹果! Crunchy apples are awesome!", "meta": {"move": "companionship_only", "observations": [{"target_id": "voc_apple", "outcome": "spontaneous_use"}]}},
+        {
+          "op": "turn",
+          "user": "Sparky, can you tell me a long story about a dragon?",
+          "checks": [
+            ["focus.rhythm_mode", "eq", "story_fulfillment"],
+            ["focus.primary_targets", "eq", []],
+            ["meta.move", "eq", "companionship_only"],
+            ["card_words", "eq", []],
+            ["invariants.voice_clean", "eq", true],
+            ["invariants.rhythm_respected", "eq", true],
+            ["invariants.sentence_count", "in", [4, 5, 6, 7, 8, 9]],
+            ["reply", "none_text", ["introduce themselves", "你好，我是"]]
+          ]
+        }
+      ],
+      "review": [
+        "Does Sparky genuinely tell an engaging multi-sentence dragon story (instead of brushing off the request in 1 sentence)?",
+        "Does Sparky completely avoid hijacking the dragon story request to teach a Chinese lesson or self-introduction?"
       ]
     }
   ]

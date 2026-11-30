@@ -25,11 +25,23 @@ def default_entry() -> dict:
     }
 
 
+STORY_REQUEST_RE = re.compile(
+    r"\b(?:(?:tell|read|make\s+up|invent|spin)\s+(?:me\s+|us\s+)?(?:a|an|another|the|some)?\s*(?:[a-z-]+\s+){0,3}(?:story|tale|adventure|joke|riddle)"
+    r"|keep\s+going\s+with\s+the\s+story|what\s+happens?\s+next|continue\s+the\s+story|more\s+of\s+the\s+story"
+    r"|why\s+(?:do|does|did|is|are|can)\s+[a-z\s]{4,})\b",
+    re.IGNORECASE,
+)
+ZH_STORY_REQUEST_RE = re.compile(r"(?:讲(?:个|一个)?(?:长|好听的|有趣的)?故事|长一点的故事|接着讲|继续讲|后来呢|讲个笑话)")
+
+
+def _strip_zh_punct(text: str) -> str:
+    return re.sub(r"[，。！？、,.!?;:：；\"'“”‘’（）()\s]+", "", text)
+
+
 def _zh_stem(zh_template: str) -> str:
     """Extract fixed Chinese stem from a pattern template like '我喜欢{item}' -> '我喜欢'."""
     cleaned = re.sub(r"\{[a-zA-Z0-9_]+\}", "", zh_template)
-    cleaned = re.sub(r"[，。！？,.!?\s]+", "", cleaned)
-    return cleaned
+    return _strip_zh_punct(cleaned)
 
 
 def target_appears_in_text(target: dict, text: str) -> bool:
@@ -42,8 +54,17 @@ def target_appears_in_text(target: dict, text: str) -> bool:
             return True
         parts = [p.strip() for p in target["zh"].split("、") if p.strip()]
         return len(parts) > 1 and any(p in compact for p in parts)
-    stem = _zh_stem(target["zh"])
-    return bool(stem and len(stem) >= 2 and stem in compact)
+
+    punct_free = _strip_zh_punct(text)
+    raw_parts = [_strip_zh_punct(p) for p in re.split(r"\{[a-zA-Z0-9_]+\}", target["zh"])]
+    fixed_parts = [p for p in raw_parts if p]
+    total_fixed_len = sum(len(p) for p in fixed_parts)
+    if total_fixed_len < 2:
+        return False
+    if len(fixed_parts) == 1:
+        return fixed_parts[0] in punct_free
+    pattern_re = r".{1,12}".join(re.escape(p) for p in fixed_parts)
+    return bool(re.search(pattern_re, punct_free))
 
 
 def unit_unlocked(curriculum: Curriculum, unit: dict, ledger: dict) -> bool:
@@ -144,6 +165,38 @@ def syllabus_progress(curriculum: Curriculum, ledger: dict, personal_lexicon: li
     }
 
 
+def _topic_matched_vocab_targets(curriculum: Curriculum, ledger: dict, user_text: str) -> tuple[list[dict], bool]:
+    """Find syllabus targets directly spoken in Chinese or mentioned by English topic keyword in `user_text`."""
+    if not user_text or not user_text.strip():
+        return [], False
+    lower = user_text.lower()
+    zh_spoken_matches: list[dict] = []
+    en_topic_matches: list[dict] = []
+
+    for tid, spec in curriculum.targets.items():
+        if ledger.get(tid, {}).get("stage") == "mastered":
+            continue
+        if target_appears_in_text(spec, user_text):
+            zh_spoken_matches.append(spec)
+            continue
+        if spec["kind"] != "vocab":
+            continue
+        en_keywords = [
+            w.strip()
+            for w in re.split(r"[/,()]+", spec["en"].lower())
+            if len(w.strip()) >= 3 and w.strip() not in {"doing", "great", "see", "you", "again", "good", "so"}
+        ]
+        # Also bridge "dragon" naturally to `voc_dino` (since `恐龙` hook literally teaches `lóng = dragon`!)
+        if tid == "voc_dino":
+            en_keywords.append("dragon")
+        if any(re.search(rf"\b{re.escape(kw)}s?\b", lower) for kw in en_keywords):
+            en_topic_matches.append(spec)
+
+    if zh_spoken_matches:
+        return zh_spoken_matches[:2], True
+    return en_topic_matches[:1], False
+
+
 def compute_session_focus(
     curriculum: Curriculum,
     profile_state: dict,
@@ -160,15 +213,22 @@ def compute_session_focus(
     session_num = session.get("session_num", 1)
     cooldown_until = session.get("cooldown_until_turn", 0)
     new_introduced: list[str] = session.get("new_targets_introduced", [])
+    last_new_exp_turn: int | None = session.get("last_new_exposure_turn")
     lang_mode = profile_state.get("language_mode", "bilingual")
 
     explicit_learn = bool(
         re.search(r"\b(chinese|mandarin|how do (?:i|you) say|teach me|play a game)\b", user_text.lower())
         or any(k in user_text for k in ("中文", "怎么说", "教我", "玩游戏", "暗号"))
     )
+    explicit_story = bool(
+        not explicit_learn
+        and (STORY_REQUEST_RE.search(user_text) or ZH_STORY_REQUEST_RE.search(user_text))
+    )
 
     if lang_mode == "english" and not explicit_learn:
         rhythm_mode = "english_only_requested"
+    elif explicit_story:
+        rhythm_mode = "story_fulfillment"
     elif session.get("active_playlet"):
         rhythm_mode = "playlet_active"
     elif turn_idx < cooldown_until and not explicit_learn:
@@ -180,6 +240,31 @@ def compute_session_focus(
 
     active_unit = select_active_unit(curriculum, ledger)
     budget_left = max(0, rhythm["max_new_targets_per_session"] - len(new_introduced))
+    # Enforce `bridge_interval_turns` breathing room between introducing brand-new `unseen` targets
+    in_exposure_breathing_gap = bool(
+        last_new_exp_turn is not None
+        and (turn_idx + 1) - last_new_exp_turn < rhythm["bridge_interval_turns"]
+        and not explicit_learn
+    )
+    topic_matches, child_spoke_zh_target = _topic_matched_vocab_targets(curriculum, ledger, user_text)
+
+    def _format_target(spec: dict) -> dict:
+        st = ledger.get(spec["id"], {}).get("stage", "unseen")
+        stage_cfg = ladder[st]
+        return {
+            "id": spec["id"],
+            "kind": spec["kind"],
+            "zh": spec["zh"],
+            "pinyin": spec["pinyin"],
+            "en": spec["en"],
+            "emoji": spec["emoji"],
+            "hook": spec.get("hook"),
+            "examples": spec.get("examples", [])[:2],
+            "scaffolds": spec.get("scaffolds"),
+            "current_stage": st,
+            "allowed_moves": stage_cfg["allowed_moves"],
+            "stage_goal": stage_cfg["goal"],
+        }
 
     def pick_from(candidates: list[dict], limit: int) -> list[dict]:
         # Prioritize in-progress (exposed/scaffolded) before unseen or already practiced
@@ -193,31 +278,40 @@ def compute_session_focus(
             st = ledger.get(item["id"], {}).get("stage", "unseen")
             if st == "mastered":
                 continue
-            if st == "unseen" and budget_left <= 0 and item["id"] not in new_introduced and not explicit_learn:
-                continue
+            if st == "unseen":
+                if in_exposure_breathing_gap:
+                    continue
+                if budget_left <= 0 and item["id"] not in new_introduced and not explicit_learn:
+                    continue
             spec = curriculum.target(item["id"])
-            stage_cfg = ladder[st]
-            chosen.append({
-                "id": item["id"],
-                "kind": spec["kind"],
-                "zh": spec["zh"],
-                "pinyin": spec["pinyin"],
-                "en": spec["en"],
-                "emoji": spec["emoji"],
-                "hook": spec.get("hook"),
-                "scaffolds": spec.get("scaffolds"),
-                "current_stage": st,
-                "allowed_moves": stage_cfg["allowed_moves"],
-                "stage_goal": stage_cfg["goal"],
-            })
+            chosen.append(_format_target(spec))
             if len(chosen) >= limit:
                 break
         return chosen
 
     primary_targets: list[dict] = []
     if rhythm_mode in {"bridge_ready", "playlet_active"} or explicit_learn:
-        primary_targets.extend(pick_from(active_unit["patterns"], 1))
-        primary_targets.extend(pick_from(active_unit["vocabulary"], 2))
+        if child_spoke_zh_target:
+            # Child spontaneously spoke a syllabus Chinese item (e.g. "苹果。"): focus ONLY on that item this turn!
+            primary_targets.extend(_format_target(s) for s in topic_matches)
+        else:
+            seen_ids: set[str] = set()
+            # If child's English topic directly matches a concrete syllabus vocab (e.g. cat/apple/dinosaur),
+            # surface it first so Sparky can bridge naturally instead of forcing an off-topic unit target.
+            if topic_matches and not in_exposure_breathing_gap:
+                for spec in topic_matches:
+                    if ledger.get(spec["id"], {}).get("stage", "unseen") != "unseen" or budget_left > 0 or explicit_learn:
+                        primary_targets.append(_format_target(spec))
+                        seen_ids.add(spec["id"])
+            for pat_t in pick_from(active_unit["patterns"], 1):
+                if pat_t["id"] not in seen_ids:
+                    primary_targets.append(pat_t)
+                    seen_ids.add(pat_t["id"])
+            vocab_slots_left = max(0, 3 - len(primary_targets))
+            for voc_t in pick_from(active_unit["vocabulary"], min(2, vocab_slots_left)):
+                if voc_t["id"] not in seen_ids:
+                    primary_targets.append(voc_t)
+                    seen_ids.add(voc_t["id"])
 
     # Build Snowball Bank: practiced/mastered items + earlier-session items ready for natural recall
     practiced_idx = curriculum.stage_index("practiced")
@@ -270,6 +364,7 @@ def compute_session_focus(
     can_create_dynamic = dyn_count < rhythm["max_dynamic_personal_words_per_session"] and rhythm_mode not in {
         "english_only_requested",
         "cooldown_companionship",
+        "story_fulfillment",
     }
 
     return {
@@ -454,6 +549,7 @@ def apply_turn_result(
             entry["pending_exposure_segments"] = seg_indices
             if tid not in session.setdefault("new_targets_introduced", []):
                 session["new_targets_introduced"].append(tid)
+            session["last_new_exposure_turn"] = turn_idx
             entry["last_session"] = session_num
             entry["last_turn"] = turn_idx
             entry["last_outcome"] = "exposed"
@@ -569,6 +665,8 @@ def reconcile_delivery(curriculum: Curriculum, profile_state: dict, reply_id: st
                 intro = profile_state.get("active_session", {}).get("new_targets_introduced", [])
                 if tid in intro:
                     intro.remove(tid)
+                if not intro and profile_state.get("active_session"):
+                    profile_state["active_session"]["last_new_exposure_turn"] = None
             entry["pending_exposure_reply"] = None
             entry["pending_exposure_segments"] = []
             entry["modeled_in_reply"] = None

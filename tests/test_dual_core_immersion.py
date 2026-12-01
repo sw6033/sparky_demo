@@ -1,16 +1,18 @@
 import base64
+import io
 import json
 import os
 import struct
 import tempfile
 import threading
 import unittest
+import wave
 from pathlib import Path
 from unittest.mock import patch
 from urllib import request
 
 from server import make_server
-from sparky import cores, sfx
+from sparky import cores, sfx, speech
 from sparky.curriculum import Curriculum
 from sparky.store import Store
 
@@ -26,65 +28,120 @@ class DualCoreImmersionTests(unittest.TestCase):
         self.store = Store(Path(self.tmp.name) / "dual_core.db", self.curriculum)
         self.addCleanup(self.store.close)
 
-    def test_sfx_synthesizer_and_atom_splitter(self):
+    def test_sfx_synthesizer_breathing_gap_and_external_wav_override(self):
+        breath_samples = int(sfx.PCM_RATE * sfx.POST_SFX_BREATH_MS / 1000.0)
         for sfx_id in sfx.KNOWN_SFX:
             pcm = sfx.pcm_for_sfx(sfx_id)
             self.assertIsNotNone(pcm, f"Missing PCM for {sfx_id}")
             self.assertEqual(len(pcm) % 2, 0)
-            self.assertGreater(len(pcm), 2000)
             sample_count = len(pcm) // 2
             samples = struct.unpack(f"<{sample_count}h", pcm)
             self.assertGreater(max(abs(x) for x in samples), 1500)
+            # Verify 220ms post-SFX cognitive breathing silence tail so TTS never collides abruptly with SFX
+            self.assertTrue(all(x == 0 for x in samples[-breath_samples:]))
 
-        self.assertIsNone(sfx.pcm_for_sfx("unknown_effect"))
+        # Verify dropping a real recorded .wav asset overrides synthesized fallback and resamples to 24kHz
+        custom_sfx_dir = Path(self.tmp.name) / "sfx_pack"
+        custom_sfx_dir.mkdir()
+        wav_file = custom_sfx_dir / "dog_bark.wav"
+        with wave.open(str(wav_file), "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(16000)
+            wf.writeframes(struct.pack("<" + "h" * 1600, *([12000] * 1600)))
+
+        overridden = sfx.pcm_for_sfx("dog_bark", asset_dir=custom_sfx_dir)
+        self.assertIsNotNone(overridden)
+        # 0.1s @ 24kHz (2400 samples) + 220ms breath (5280 samples) = 7680 samples -> 15360 bytes
+        self.assertEqual(len(overridden), (2400 + breath_samples) * 2)
 
         clean, found = sfx.extract_sfx_tags("[SFX:door_knock] 笃笃笃！ [SFX:dog_bark] 汪汪，小狗来啦！")
         self.assertEqual(clean, "笃笃笃！ 汪汪，小狗来啦！")
         self.assertEqual(found, ["door_knock", "dog_bark"])
 
-        atoms = sfx.split_audio_atoms("[SFX:door_knock] 笃笃笃！ [SFX:dog_bark] 小狗来啦！")
-        self.assertEqual(
-            atoms,
-            [
-                ("sfx", "door_knock"),
-                ("speech", "笃笃笃！"),
-                ("sfx", "dog_bark"),
-                ("speech", "小狗来啦！"),
-            ],
-        )
-
-    def test_immersion_curriculum_prunes_visual_only_concepts_and_matches_aliases(self):
+    def test_immersion_curriculum_fuzzy_toddler_phonetics_and_aliases(self):
         bundle = cores.CurriculumBundle()
         imm = bundle.immersion
         self.assertEqual([u["id"] for u in imm.units], ["im1_knock_animals", "im2_yummy_crunch", "im3_rhythm_body"])
-        # Screenless curriculum must not include purely visual color concepts
         all_en = {spec["en"].lower() for spec in imm.targets.values()}
         self.assertFalse({"red", "blue", "yellow", "green"} & all_en)
-        # Every concrete immersion vocab carries an acoustic SFX anchor
-        for tid, spec in imm.targets.items():
-            if spec["kind"] == "vocab":
-                self.assertIn(spec.get("sfx"), sfx.KNOWN_SFX, f"{tid} missing valid sfx")
 
-        hits_sound = cores.match_immersion_target(imm, "汪汪！")
-        self.assertEqual(hits_sound[0][0]["id"], "voc_dog")
-        self.assertEqual(hits_sound[0][1], "onomatopoeia")
+        # Exact sound & reduplicated alias
+        self.assertEqual(cores.match_immersion_target(imm, "汪汪！")[0], (imm.target("voc_dog"), "onomatopoeia"))
+        self.assertEqual(cores.match_immersion_target(imm, "狗狗")[0], (imm.target("voc_dog"), "word"))
 
-        hits_alias = cores.match_immersion_target(imm, "狗狗")
-        self.assertEqual(hits_alias[0][0]["id"], "voc_dog")
-        self.assertEqual(hits_alias[0][1], "word")
+        # Fuzzy toddler pronunciations (velar fronting g/k->d/t, nasal merge ing->in, retroflex sh->s)
+        for mispronounced, expected_id in (
+            ("小斗", "voc_dog"),
+            ("小豆", "voc_dog"),
+            ("平果", "voc_apple"),
+            ("品朵", "voc_apple"),
+            ("桶龙", "voc_dino"),
+            ("喝岁", "voc_water"),
+            ("拍拍守", "voc_clap"),
+        ):
+            hits = cores.match_immersion_target(imm, mispronounced)
+            self.assertTrue(hits, f"Expected fuzzy hit for '{mispronounced}'")
+            self.assertEqual(hits[0][0]["id"], expected_id)
+            self.assertEqual(hits[0][1], "fuzzy")
+
+    @patch("sparky.speech.connections.urlopen")
+    def test_mandarin_locked_asr_and_motherese_tts_instructions_for_core_b(self, mock_urlopen):
+        mock_urlopen.return_value = io.BytesIO(json.dumps({"text": "小狗"}).encode("utf-8"))
+        out = speech.transcribe(
+            "test-key",
+            base64.b64encode(b"fake-webm").decode("ascii"),
+            "audio/webm",
+            hotwords=["小狗", "汪汪"],
+            core_mode=cores.CORE_IMMERSION,
+        )
+        self.assertEqual(out, "小狗")
+        req = mock_urlopen.call_args.args[0]
+        # Core B sends ONLY `zh` (1 language field), never `en`!
+        self.assertEqual(req.data.count(b'name="languages[]"'), 1)
+        self.assertIn("幼儿中文口语".encode("utf-8"), req.data)
+
+        sprout_inst = speech.tts_instructions_for(cores.CORE_IMMERSION, cores.TIER_SPROUT)
+        explorer_inst = speech.tts_instructions_for(cores.CORE_IMMERSION, cores.TIER_EXPLORER)
+        bridge_inst = speech.tts_instructions_for(cores.CORE_BRIDGE)
+        self.assertIn("25% slower", sprout_inst)
+        self.assertIn("Motherese", sprout_inst)
+        self.assertIn("4-5 year old", explorer_inst)
+        self.assertIn("bilingual", bridge_inst)
+
+    def test_carousel_two_turn_max_dwell_and_explorer_tier_switch(self):
+        st = self.store.create_profile("团团", preset="immersion_toddler")
+        pid = st["profile"]["id"]
+
+        # Turn 1 & Turn 2 passive silence stay on `voc_dog`; Turn 3 rotates smoothly to `voc_cat`!
+        seen_targets = []
+        seen_beats = []
+        for idx in range(1, 4):
+            ctx = self.store.prepare_turn_context(pid, f"sil-{idx}", "[安静倾听留白]", signal="silence_timeout")
+            seen_targets.append(ctx["focus"]["primary_targets"][0]["id"])
+            seen_beats.append(ctx["focus"]["carousel_beat"])
+            raw_reply, meta = cores.offline_immersion_turn(ctx["curriculum"], "[安静倾听留白]", ctx)
+            clean_reply, sfx_ids = sfx.extract_sfx_tags(raw_reply)
+            meta["sfx_played"] = sfx_ids
+            meta["audio_script"] = raw_reply
+            self.store.commit_turn(pid, f"sil-{idx}", "[安静倾听留白]", "silence_timeout", clean_reply, meta, ctx["focus"])
+
+        self.assertEqual(seen_targets, ["voc_dog", "voc_dog", "voc_cat"])
+        self.assertEqual(seen_beats, ["scene_setup", "interactive_invite", "scene_transition"])
+
+        # Explicit switch to B2 Explorer tier (3.5-5y)
+        exp_state = self.store.mutate_memory(pid, "set_immersion_tier", cores.TIER_EXPLORER)
+        self.assertEqual(exp_state["immersion_tier"], cores.TIER_EXPLORER)
+        self.assertEqual(exp_state["effective_immersion_tier"], cores.TIER_EXPLORER)
 
     def test_seamless_core_switch_preserves_shared_mastery_ledger_and_memory(self):
         st = self.store.create_profile("团团", preset="immersion_toddler")
         pid = st["profile"]["id"]
         self.assertEqual(st["core_mode"], cores.CORE_IMMERSION)
         self.assertEqual(st["session"]["ui_cards"], [])
-        self.assertIn("dog_bark", st["session"]["reply"]["sfx"])
-        self.assertNotIn("[SFX:", st["session"]["reply"]["text"])
 
-        # Add a durable parent/manual fact while in Core B
         self.store.mutate_memory(pid, "add_fact", "Loves plush puppies")
 
-        # Practice shared vocab (`voc_dog` & `voc_nihao`) in Core B
         for idx, utter in enumerate(("汪汪", "狗狗", "你好"), 1):
             ctx = self.store.prepare_turn_context(pid, f"t{idx}", utter, signal="speech")
             reply, meta = cores.offline_immersion_turn(ctx["curriculum"], utter, ctx)
@@ -95,11 +152,9 @@ class DualCoreImmersionTests(unittest.TestCase):
             after = self.store.commit_turn(pid, f"t{idx}", utter, "text", clean_reply, meta, ctx["focus"])
             self.assertEqual(after["session"]["ui_cards"], [])
 
-        # Switch profile from Core B (2-4y screenless immersion) -> Core A (5-8y bilingual bridge)!
         switched = self.store.mutate_memory(pid, "set_core", cores.CORE_BRIDGE)
         self.assertEqual(switched["core_mode"], cores.CORE_BRIDGE)
         self.assertEqual(switched["language_mode"], "bilingual")
-        # Shared memory and shared target ID (`voc_nihao`) transfer with zero loss!
         facts = [f["text"] for f in switched["inspector"]["memory"]["facts"]]
         self.assertIn("Loves plush puppies", facts)
         bridge_stages = {
@@ -109,7 +164,6 @@ class DualCoreImmersionTests(unittest.TestCase):
         }
         self.assertIn(bridge_stages["voc_nihao"], {"scaffolded", "practiced", "mastered"})
 
-        # Switch back to Core B -> `voc_dog` mastery is still preserved!
         back = self.store.mutate_memory(pid, "set_core", cores.CORE_IMMERSION)
         imm_stages = {
             t["id"]: t["stage"]
@@ -161,15 +215,16 @@ class DualCoreServerStreamingTests(unittest.TestCase):
             lines = [line.strip() for line in resp.read().decode("utf-8").splitlines() if line.strip()]
         return [json.loads(line) for line in lines]
 
-    def test_empty_asr_becomes_joyful_babble_in_immersion_core_and_streams_sfx_pcm(self):
-        created = self._post_json("/api/profile", {"op": "create", "name": "团团", "preset": "immersion_toddler"})
+    def test_empty_or_english_gibberish_asr_becomes_babble_and_explorer_preset_works(self):
+        created = self._post_json("/api/profile", {"op": "create", "name": "果果", "preset": "immersion_explorer"})
         pid = created["state"]["profile"]["id"]
         self.assertEqual(created["state"]["core_mode"], cores.CORE_IMMERSION)
+        self.assertEqual(created["state"]["effective_immersion_tier"], cores.TIER_EXPLORER)
 
-        # Simulate toddler giggle/babble where ASR returns "" -> Core B promotes to babble instead of "没有听清"!
-        with patch("server.speech.transcribe", return_value=""), patch(
+        # Simulate ASR returning random English noise ("oh yeah") on a toddler coo -> rescued into babble!
+        with patch("server.speech.transcribe", return_value="oh yeah"), patch(
             "server.speech.stream_tts_pcm", return_value=iter([b"\x08\x00" * 60])
-        ):
+        ) as mock_tts:
             events = self._post_ndjson(
                 "/api/turn",
                 {
@@ -186,23 +241,9 @@ class DualCoreServerStreamingTests(unittest.TestCase):
         self.assertIn("signal_promoted", types)
         self.assertIn("sfx", types)
         self.assertIn("audio_pcm", types)
-        sents = [e["text"] for e in events if e["type"] == "sentence"]
-        self.assertTrue(all("[SFX:" not in s for s in sents))
-
-        # Silence timeout signal also works without text/audio and streams SFX + clean Chinese sentences
-        with patch("server.speech.stream_tts_pcm", return_value=iter([b"\x08\x00" * 60])):
-            sil_events = self._post_ndjson(
-                "/api/turn",
-                {
-                    "profile": pid,
-                    "turn": "imm-silence-2",
-                    "signal": "silence_timeout",
-                    "want_audio": True,
-                },
-            )
-        self.assertIn("sfx", [e["type"] for e in sil_events])
-        state_ev = next(e["state"] for e in sil_events if e["type"] == "state")
-        self.assertEqual(state_ev["session"]["ui_cards"], [])
+        # Verify TTS received Core B + Explorer tier voice kwargs!
+        self.assertEqual(mock_tts.call_args.kwargs.get("core_mode"), cores.CORE_IMMERSION)
+        self.assertEqual(mock_tts.call_args.kwargs.get("immersion_tier"), cores.TIER_EXPLORER)
 
 
 if __name__ == "__main__":

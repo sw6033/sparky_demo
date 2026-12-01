@@ -120,20 +120,25 @@ class SparkyHandler(BaseHTTPRequestHandler):
                 emit({"type": "stage", "stage": "asr"})
                 pre_ctx = store.prepare_turn_context(pid, turn_id, "", signal=signal)
                 t0 = time.monotonic()
-                user_text = speech.transcribe(speech_key, encoded_audio, media, hotwords=pre_ctx.get("hotwords"))
+                user_text = speech.transcribe(
+                    speech_key,
+                    encoded_audio,
+                    media,
+                    hotwords=pre_ctx.get("hotwords"),
+                    core_mode=core_mode,
+                )
                 timing["asr_ms"] = diagnostics.elapsed(t0)
                 store.ensure_not_cancelled(pid, turn_id)
                 emit({"type": "transcript", "text": user_text, "asr_ms": timing["asr_ms"]})
-                if not user_text.strip():
-                    if core_mode == cores.CORE_IMMERSION:
-                        signal = "babble"
-                        source = "babble"
-                        user_text = "[宝宝开心发声]"
-                        emit({"type": "signal_promoted", "signal": "babble"})
-                    else:
-                        emit({"type": "empty", "message": "没有听清，再说一次吧。"})
-                        self._finish_ndjson()
-                        return
+                if core_mode == cores.CORE_IMMERSION and cores.should_promote_asr_to_babble(user_text):
+                    signal = "babble"
+                    source = "babble"
+                    user_text = "[宝宝开心发声]"
+                    emit({"type": "signal_promoted", "signal": "babble"})
+                elif not user_text.strip():
+                    emit({"type": "empty", "message": "没有听清，再说一次吧。"})
+                    self._finish_ndjson()
+                    return
 
             ctx = store.prepare_turn_context(pid, turn_id, user_text, signal=signal)
             if ctx.get("duplicate"):
@@ -179,7 +184,12 @@ class SparkyHandler(BaseHTTPRequestHandler):
                                         }
                                     )
                             elif atom_kind == "speech" and want_tts:
-                                for pcm_chunk in speech.stream_tts_pcm(speech_key, atom_val):
+                                for pcm_chunk in speech.stream_tts_pcm(
+                                    speech_key,
+                                    atom_val,
+                                    core_mode=core_mode,
+                                    immersion_tier=ctx["focus"].get("immersion_tier", "sprout"),
+                                ):
                                     if cancelled_flag.is_set():
                                         return
                                     store.ensure_not_cancelled(pid, turn_id)
@@ -301,7 +311,12 @@ class SparkyHandler(BaseHTTPRequestHandler):
                                 }
                             )
                     elif atom_kind == "speech" and speech_key:
-                        for pcm_chunk in speech.stream_tts_pcm(speech_key, atom_val):
+                        for pcm_chunk in speech.stream_tts_pcm(
+                            speech_key,
+                            atom_val,
+                            core_mode=state.get("core_mode", cores.CORE_BRIDGE),
+                            immersion_tier=state.get("effective_immersion_tier") or "sprout",
+                        ):
                             emit(
                                 {
                                     "type": "audio_pcm",
@@ -403,12 +418,14 @@ class SparkyHandler(BaseHTTPRequestHandler):
                     state = store.public_state(profiles[0]["id"])
                 return self.respond_json(200, {"profiles": profiles, "state": state, "traces": store.recent_traces(state["profile"]["id"])})
             preset = body.get("preset", "fresh")
-            if preset not in {"fresh", "returning_dino", "immersion_toddler"}:
+            if preset not in {"fresh", "returning_dino", "immersion_toddler", "immersion_explorer"}:
                 preset = "fresh"
             raw_core = body.get("core_mode")
             core_mode = raw_core if raw_core in cores.VALID_CORES else None
+            raw_tier = body.get("immersion_tier")
+            immersion_tier = raw_tier if raw_tier in cores.VALID_IMMERSION_TIERS else None
             name = str(body.get("name", "")).strip()[:32]
-            state = store.create_profile(name, preset=preset, core_mode=core_mode)
+            state = store.create_profile(name, preset=preset, core_mode=core_mode, immersion_tier=immersion_tier)
             return self.respond_json(
                 201,
                 {

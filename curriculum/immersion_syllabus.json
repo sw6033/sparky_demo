@@ -1,13 +1,13 @@
 {
-  "version": 1,
-  "title": "Sparky 2-4岁无屏纯音频感官沉浸大纲",
+  "version": 2,
+  "title": "Sparky 2-5岁无屏纯音频双档沉浸大纲",
   "units": [
     {
       "id": "im1_knock_animals",
       "order": 1,
       "title": "Knock-Knock Sound Peekaboo",
-      "title_zh": "笃笃笃！听声躲猫猫",
-      "communicative_goal": "Hear signature animal & greeting sounds, respond with babbles or words, and wave hello/bye.",
+      "title_zh": "笃笃笃！森林敲门小剧场",
+      "communicative_goal": "Hear signature animal & greeting sounds, respond with babbles/words or story choices, and greet animal friends.",
       "prerequisites": [],
       "unlock_next": {
         "min_patterns_practiced": 1,
@@ -29,6 +29,7 @@
           "slot": "name_or_friend",
           "sfx": "chime_hello",
           "examples": ["你好，小狗", "你好，我是团团"],
+          "explorer_hook": "[SFX:chime_hello] 森林对讲机响啦！快来报告你的探险代号：你好，我是小队长！",
           "scaffolds": {
             "expose": "[SFX:chime_hello] 你好呀！你好，小狗！",
             "cloze": "[SFX:chime_hello] 来打个招呼：你好…",
@@ -45,7 +46,8 @@
           "emoji": "🐶",
           "sfx": "dog_bark",
           "aliases": ["狗狗", "狗", "汪汪", "小狗狗"],
-          "hook": "[SFX:dog_bark] 汪汪汪！小狗！"
+          "hook": "[SFX:dog_bark] 汪汪汪！小狗！",
+          "explorer_hook": "[SFX:door_knock] 笃笃笃！树屋门外有位神秘邮差！ [SFX:dog_bark] 原来是小狗队长送信来啦！我们请小狗进屋，还是跟小狗握握手呀？"
         },
         {
           "id": "voc_cat",
@@ -55,7 +57,8 @@
           "emoji": "🐱",
           "sfx": "cat_meow",
           "aliases": ["猫咪", "猫", "喵喵", "喵", "小猫咪"],
-          "hook": "[SFX:cat_meow] 喵呜！小猫！"
+          "hook": "[SFX:cat_meow] 喵呜！小猫！",
+          "explorer_hook": "[SFX:cat_meow] 嘘，竖起耳朵听！树丛里钻出一只踮脚尖的小猫侦探！快轻声跟小猫打个招呼吧！"
         },
         {
           "id": "voc_nihao",
@@ -65,7 +68,8 @@
           "emoji": "👋",
           "sfx": "chime_hello",
           "aliases": ["哈喽", "嗨"],
-          "hook": "[SFX:chime_hello] 叮咚！你好呀！"
+          "hook": "[SFX:chime_hello] 叮咚！你好呀！",
+          "explorer_hook": "[SFX:chime_hello] 叮咚！森林大门需要通关口令，只要大声喊一句你好，大门就会芝麻开门哦！"
         },
         {
           "id": "voc_zaijian",
@@ -75,17 +79,18 @@
           "emoji": "🚀",
           "sfx": "chime_bye",
           "aliases": ["拜拜", "挥挥手"],
-          "hook": "[SFX:chime_bye] 挥挥小手，再见！"
+          "hook": "[SFX:chime_bye] 挥挥小手，再见！",
+          "explorer_hook": "[SFX:chime_bye] 小火车呜呜要开走啦，快挥挥手跟动物朋友们喊一声再见！"
         }
       ],
       "playlets": [
         {
           "id": "play_knock_peekaboo",
           "title": "Who Is Knocking?",
-          "title_zh": "神秘敲门听声猜动物",
-          "when_to_invite": "Anytime during Unit 1 for rhythmic knock-knock sound guessing.",
-          "setup_brief": "Play [SFX:door_knock] plus [SFX:dog_bark] or [SFX:cat_meow], ask '咦？谁来啦？', celebrate babbles or words, and greet the animal.",
-          "target_ids": ["pat_hello_name", "voc_nihao", "voc_dog", "voc_cat"]
+          "title_zh": "神秘敲门听声小剧场",
+          "when_to_invite": "Anytime during Unit 1 for rhythmic knock-knock sound guessing or treehouse visitor stories.",
+          "setup_brief": "Play [SFX:door_knock] plus [SFX:dog_bark] or [SFX:cat_meow]; for 2-3.5y play peekaboo, for 3.5-5y run a treehouse visitor story with choices.",
+          "target_ids": ["pat_hello_name", "voc_dog", "voc_cat", "voc_nihao"]
         }
       ]
     },
@@ -93,7 +98,7 @@
       "id": "im2_yummy_crunch",
       "order": 2,
       "title": "Yummy Crunch & Sip",
-      "title_zh": "啊呜！吃果果喝水水",
+      "title_zh": "啊呜！森林野餐小厨房",
       "communicative_goal": "Connect crunching and gulping sounds to eating apples, drinking water, asking for more, and thanking.",
       "prerequisites": ["im1_knock_animals"],
       "unlock_next": {
@@ -116,6 +121,7 @@
           "slot": "food_item",
           "sfx": "apple_crunch",
           "examples": ["我要吃苹果"],
+          "explorer_hook": "[SFX:apple_crunch] 小狐狸野餐篮打开啦！快点菜告诉大厨：我要吃苹果！",
           "scaffolds": {
             "expose": "[SFX:apple_crunch] 啊呜！我要吃苹果！",
             "cloze": "[SFX:apple_crunch] 张大嘴：我要吃…",
@@ -132,7 +138,8 @@
           "emoji": "🍎",
           "sfx": "apple_crunch",
           "aliases": ["果果", "大苹果", "啊呜"],
-          "hook": "[SFX:apple_crunch] 咔嚓咔嚓！甜苹果！"
+          "hook": "[SFX:apple_crunch] 咔嚓咔嚓！甜苹果！",
+          "explorer_hook": "[SFX:apple_crunch] 咔嚓咔嚓！小狐狸咬了一大口脆脆的苹果！你想把苹果分给小狗，还是分给小猫呀？"
         },
         {
           "id": "voc_water",
@@ -142,7 +149,8 @@
           "emoji": "💧",
           "sfx": "water_gulp",
           "aliases": ["水水", "水", "咕噜", "咕噜咕噜"],
-          "hook": "[SFX:water_gulp] 咕噜咕噜！喝水！"
+          "hook": "[SFX:water_gulp] 咕噜咕噜！喝水！",
+          "explorer_hook": "[SFX:water_gulp] 咕噜咕噜！跑完步嘴巴好渴呀，快端起小杯子一起喝水补充能量吧！"
         },
         {
           "id": "voc_more",
@@ -152,7 +160,8 @@
           "emoji": "🙌",
           "sfx": "happy_cheer",
           "aliases": ["要", "再来一个"],
-          "hook": "[SFX:happy_cheer] 好好吃！还要！"
+          "hook": "[SFX:happy_cheer] 好好吃！还要！",
+          "explorer_hook": "[SFX:happy_cheer] 哇，盘子空空啦！如果肚子还没饱，就拍拍肚子大声喊：还要！"
         },
         {
           "id": "voc_thanks",
@@ -162,16 +171,17 @@
           "emoji": "🎉",
           "sfx": "chime_hello",
           "aliases": ["谢"],
-          "hook": "[SFX:chime_hello] 真乖，谢谢你！"
+          "hook": "[SFX:chime_hello] 真乖，谢谢你！",
+          "explorer_hook": "[SFX:chime_hello] 小松鼠把甜果子递给我们啦，有礼貌的小探险家会说什么咒语呀？对啦，谢谢！"
         }
       ],
       "playlets": [
         {
           "id": "play_feed_sparky",
           "title": "Feed Hungry Sparky",
-          "title_zh": "喂小狐狸吃果果",
+          "title_zh": "森林野餐喂食记",
           "when_to_invite": "When practicing apple, water, or asking for more.",
-          "setup_brief": "Play crunching/gulping sounds as the toddler feeds Sparky apples and water.",
+          "setup_brief": "Play crunching/gulping sounds as the child hosts a forest picnic for Sparky and animal pals.",
           "target_ids": ["pat_want_to_eat", "voc_apple", "voc_water", "voc_more", "voc_thanks"]
         }
       ]
@@ -180,8 +190,8 @@
       "id": "im3_rhythm_body",
       "order": 3,
       "title": "Clap, Jump & Dino Stomp",
-      "title_zh": "啪啪啪！身体律动歌",
-      "communicative_goal": "Follow rhythmic clapping, jumping, dinosaur roaring, and bedtime lullaby cues with body movement and voice.",
+      "title_zh": "啪啪啪！身体律动大闯关",
+      "communicative_goal": "Follow rhythmic clapping, jumping, dinosaur roaring, and bedtime cues with whole-body movement and voice.",
       "prerequisites": ["im2_yummy_crunch"],
       "unlock_next": {
         "min_patterns_practiced": 1,
@@ -203,6 +213,7 @@
           "slot": "interest_noun",
           "sfx": "dino_roar",
           "examples": ["我喜欢恐龙", "我喜欢小狗"],
+          "explorer_hook": "[SFX:dino_roar] 森林才艺大会开始啦！快对着麦克风大声宣布：我喜欢恐龙！",
           "scaffolds": {
             "expose": "[SFX:dino_roar] 吼——！我喜欢恐龙！",
             "cloze": "[SFX:dino_roar] 大声喊：我喜欢…",
@@ -219,7 +230,8 @@
           "emoji": "👏",
           "sfx": "clap_beat",
           "aliases": ["拍手", "啪啪", "啪啪啪"],
-          "hook": "[SFX:clap_beat] 啪啪啪！拍拍手！"
+          "hook": "[SFX:clap_beat] 啪啪啪！拍拍手！",
+          "explorer_hook": "[SFX:clap_beat] 节奏挑战第一关！跟着鼓点拍拍手三下，千万别掉队哦！"
         },
         {
           "id": "voc_jump",
@@ -229,7 +241,8 @@
           "emoji": "🦘",
           "sfx": "boing_jump",
           "aliases": ["跳", "蹦蹦", "跳跳"],
-          "hook": "[SFX:boing_jump] 咚！跳一跳！"
+          "hook": "[SFX:boing_jump] 咚！跳一跳！",
+          "explorer_hook": "[SFX:boing_jump] 前面有一条小水坑！预备——起飞，像小袋鼠一样用力跳一跳！"
         },
         {
           "id": "voc_dino",
@@ -239,7 +252,8 @@
           "emoji": "🦖",
           "sfx": "dino_roar",
           "aliases": ["大恐龙", "龙", "吼"],
-          "hook": "[SFX:dino_roar] 吼——！大恐龙！"
+          "hook": "[SFX:dino_roar] 吼——！大恐龙！",
+          "explorer_hook": "[SFX:dino_roar] 轰隆隆，大地在震动！原来是善良的大恐龙来找我们玩木头人啦！"
         },
         {
           "id": "voc_sleep",
@@ -249,16 +263,17 @@
           "emoji": "🌙",
           "sfx": "gentle_snore",
           "aliases": ["睡觉", "晚安", "呼噜"],
-          "hook": "[SFX:gentle_snore] 嘘……闭眼睛，睡觉觉～"
+          "hook": "[SFX:gentle_snore] 嘘……闭眼睛，睡觉觉～",
+          "explorer_hook": "[SFX:gentle_snore] 月亮升起来啦，大恐龙打了个大哈欠要去睡觉觉喽，我们也轻轻说晚安吧～"
         }
       ],
       "playlets": [
         {
           "id": "play_dino_dance",
           "title": "Dino Rhythm Freeze",
-          "title_zh": "小恐龙拍手跳跳乐",
+          "title_zh": "恐龙木头人律动闯关",
           "when_to_invite": "When energized for clapping, jumping, and roaring.",
-          "setup_brief": "Alternate [SFX:clap_beat], [SFX:boing_jump], and [SFX:dino_roar] before winding down with [SFX:gentle_snore].",
+          "setup_brief": "Alternate [SFX:clap_beat], [SFX:boing_jump], and [SFX:dino_roar] in a TPR movement game before winding down with [SFX:gentle_snore].",
           "target_ids": ["pat_i_like", "voc_clap", "voc_jump", "voc_dino", "voc_sleep"]
         }
       ]

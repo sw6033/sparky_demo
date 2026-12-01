@@ -840,6 +840,112 @@
       "review": [
         "When the 2-year-old stays silent for 3 seconds, does Sparky cheerfully reveal the sound/word on its own like Dora without nagging or scolding the child?"
       ]
+    },
+    {
+      "id": "immersion-fuzzy-pronunciation-and-carousel",
+      "mode": "offline",
+      "name": "团团",
+      "preset": "immersion_toddler",
+      "steps": [
+        {
+          "op": "turn",
+          "signal": "silence_timeout",
+          "checks": [
+            ["focus.carousel_beat", "eq", "scene_setup"],
+            ["stages.voc_dog", "eq", "exposed"]
+          ]
+        },
+        {
+          "op": "turn",
+          "signal": "silence_timeout",
+          "checks": [
+            ["focus.carousel_beat", "eq", "interactive_invite"],
+            ["focus.primary_targets.0.id", "eq", "voc_dog"]
+          ]
+        },
+        {
+          "op": "turn",
+          "signal": "silence_timeout",
+          "checks": [
+            ["focus.carousel_beat", "eq", "scene_transition"],
+            ["focus.transition_from", "eq", "小狗"],
+            ["focus.primary_targets.0.id", "eq", "voc_cat"],
+            ["stages.voc_cat", "eq", "exposed"],
+            ["reply", "any_text", ["小猫"]]
+          ]
+        },
+        {
+          "op": "turn",
+          "user": "小斗",
+          "checks": [
+            ["focus.recast_hint.standard_zh", "eq", "小狗"],
+            ["stages.voc_dog", "eq", "scaffolded"],
+            ["reply", "any_text", ["小狗"]],
+            ["reply", "none_text", ["错", "不对"]]
+          ]
+        }
+      ],
+      "review": [
+        "Does Core B rotate smoothly from 小狗 to 小猫 after 2 passive turns, and warmly recast toddler near-homophone '小斗' as '小狗'?"
+      ]
+    },
+    {
+      "id": "immersion-explorer-tier-and-auto-upgrade",
+      "mode": "offline",
+      "name": "果果",
+      "preset": "immersion_toddler",
+      "steps": [
+        {
+          "op": "turn",
+          "signal": "babble",
+          "checks": [
+            ["focus.immersion_tier", "eq", "sprout"],
+            ["invariants.pure_zh_motherese", "eq", true]
+          ]
+        },
+        {
+          "op": "turn",
+          "user": "我想跟小狗一起去树屋玩",
+          "checks": [
+            ["focus.immersion_tier", "eq", "explorer"],
+            ["immersion_tier", "eq", "explorer"],
+            ["meta.move", "eq", "story_choice_mission"],
+            ["invariants.pure_zh_motherese", "eq", true],
+            ["invariants.screenless_no_cards", "eq", true]
+          ]
+        }
+      ],
+      "review": [
+        "When the child speaks a 6+ char Mandarin sentence, does Core B auto-upgrade from babyish Sprout talk to Explorer story-mission style while staying 100% Mandarin and screenless?"
+      ]
+    },
+    {
+      "id": "online-immersion-explorer-story-and-fuzzy-recast",
+      "mode": "online",
+      "name": "果果",
+      "preset": "immersion_explorer",
+      "immersion_tier": "explorer",
+      "steps": [
+        {
+          "op": "turn",
+          "user": "平果",
+          "checks": [
+            ["core_mode", "eq", "audio_immersion"],
+            ["focus.immersion_tier", "eq", "explorer"],
+            ["focus.recast_hint.standard_zh", "eq", "苹果"],
+            ["invariants.voice_clean", "eq", true],
+            ["invariants.screenless_no_cards", "eq", true],
+            ["invariants.pure_zh_motherese", "eq", true],
+            ["invariants.has_sfx", "eq", true],
+            ["stages.voc_apple", "in", ["scaffolded", "practiced", "mastered"]],
+            ["reply", "any_text", ["苹果"]],
+            ["reply", "none_text", ["错", "不对", "发音"]]
+          ]
+        }
+      ],
+      "review": [
+        "Does Sparky treat '平果' as a correct attempt at '苹果' with warm praise and crisp modeling (zero criticism), using engaging 4-5yo Mandarin story style rather than English or baby talk?"
+      ]
     }
   ]
 }

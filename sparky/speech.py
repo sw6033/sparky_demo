@@ -31,7 +31,13 @@ class SpeechError(Exception):
     pass
 
 
-def transcribe(key: str, encoded: str, media: str, hotwords: list[str] | None = None) -> str:
+def transcribe(
+    key: str,
+    encoded: str,
+    media: str,
+    hotwords: list[str] | None = None,
+    core_mode: str = "bilingual_bridge",
+) -> str:
     base_media = (media or "").split(";", 1)[0].strip().lower()
     if base_media not in FORMATS:
         raise ValueError("不支持的录音格式。")
@@ -43,14 +49,22 @@ def transcribe(key: str, encoded: str, media: str, hotwords: list[str] | None = 
         raise ValueError("录音为空或超过长度上限。")
 
     boundary = "sparky-" + secrets.token_hex(16)
-    fields = [
-        ("model", os.getenv("SPARKY_ASR_MODEL", ASR_MODEL)),
-        ("languages[]", "en"),
-        ("languages[]", "zh"),
-    ]
-    if hotwords and os.getenv("SPARKY_ASR_PROMPT", "1") != "0":
-        hint = "English and Mandarin child conversation. Mandarin words: " + ", ".join(hotwords[:14])
-        fields.append(("prompt", hint[:240]))
+    is_immersion = core_mode == "audio_immersion"
+    fields = [("model", os.getenv("SPARKY_ASR_MODEL", ASR_MODEL))]
+    if is_immersion:
+        # Lock ASR strictly to Mandarin in Core B so 2-5yo toddler pronunciations are never hallucinated into random English words!
+        fields.append(("languages[]", "zh"))
+    else:
+        fields.extend([("languages[]", "en"), ("languages[]", "zh")])
+
+    if os.getenv("SPARKY_ASR_PROMPT", "1") != "0":
+        if is_immersion:
+            hw = "，".join((hotwords or [])[:16])
+            hint = "幼儿中文口语与叠词发音：" + (hw if hw else "小狗，狗狗，汪汪，小猫，喵喵，你好，苹果，果果，喝水，拍拍手，恐龙")
+            fields.append(("prompt", hint[:240]))
+        elif hotwords:
+            hint = "English and Mandarin child conversation. Mandarin words: " + ", ".join(hotwords[:14])
+            fields.append(("prompt", hint[:240]))
 
     parts: list[bytes] = []
     for name, val in fields:
@@ -125,14 +139,45 @@ def _open_realtime_tts(key: str, model: str, voice: str):
         raise
 
 
-def stream_tts_pcm(key: str, text: str, _fresh: bool = False) -> Iterator[bytes]:
+def tts_instructions_for(core_mode: str = "bilingual_bridge", immersion_tier: str = "sprout") -> str:
+    if core_mode == "audio_immersion":
+        if immersion_tier == "explorer":
+            return (
+                "You are Sparky（小狐狸）, an animated, warm Mandarin audio-storybook buddy for a 4-5 year old child. "
+                "Read ONLY the exact 'script' value in the input JSON from first word to last. "
+                "Never add extra greetings, explanations, or English words. "
+                "Speak pure standard Mandarin about 15% slower than normal adult speech, with vivid storytelling prosody, "
+                "playful suspense, and clear Mandarin tones."
+            )
+        return (
+            "You are Sparky（小狐狸）, speaking warm, musical Mandarin Motherese (儿向语) to a 2-3 year old toddler. "
+            "Read ONLY the exact 'script' value in the input JSON from first word to last. "
+            "Never add extra greetings, explanations, or English words. "
+            "Speak 25% slower than normal adult speech, with gentle joyful pitch contours, slightly elongated vowels on key nouns, "
+            "crisp standard Mandarin tones, and a soft 250ms pause after exclamation marks and commas."
+        )
+    return (
+        "You are a warm, expressive bilingual voice actor reading Sparky's line to a 5-8 year old child. "
+        "Read ONLY the exact 'script' value in the input JSON from first word to last. "
+        "Never add extra greetings, explanations, or translations. "
+        "Pronounce English naturally in English and Chinese characters clearly with accurate Mandarin tones."
+    )
+
+
+def stream_tts_pcm(
+    key: str,
+    text: str,
+    _fresh: bool = False,
+    core_mode: str = "bilingual_bridge",
+    immersion_tier: str = "sprout",
+) -> Iterator[bytes]:
     """Stream raw 24kHz 16-bit mono PCM chunks immediately as OpenAI generates them."""
     clean_text = (text or "").strip()
     if not clean_text:
         return
 
     if os.getenv("SPARKY_TTS_BACKEND", "realtime") == "http":
-        yield from _stream_http_speech_pcm(key, clean_text)
+        yield from _stream_http_speech_pcm(key, clean_text, core_mode=core_mode, immersion_tier=immersion_tier)
         return
 
     model = os.getenv("SPARKY_TTS_MODEL", TTS_MODEL)
@@ -141,6 +186,7 @@ def stream_tts_pcm(key: str, text: str, _fresh: bool = False) -> Iterator[bytes]
     ws = None if _fresh else connections.speech_pool.take(pool_key)
     reused = ws is not None
     yielded_any = False
+    voice_instructions = tts_instructions_for(core_mode, immersion_tier)
 
     try:
         if not reused:
@@ -172,12 +218,7 @@ def stream_tts_pcm(key: str, text: str, _fresh: bool = False) -> Iterator[bytes]
                                     }
                                 ],
                                 "output_modalities": ["audio"],
-                                "instructions": (
-                                    "You are a warm, expressive bilingual voice actor reading Sparky's line to a 5-8 year old child. "
-                                    "Read ONLY the exact 'script' value in the input JSON from first word to last. "
-                                    "Never add extra greetings, explanations, or translations. "
-                                    "Pronounce English naturally in English and Chinese characters clearly with accurate Mandarin tones."
-                                ),
+                                "instructions": voice_instructions,
                             },
                         }
                     )
@@ -211,7 +252,13 @@ def stream_tts_pcm(key: str, text: str, _fresh: bool = False) -> Iterator[bytes]
                 except Exception:
                     pass
                 ws = None
-            yield from stream_tts_pcm(key, clean_text, _fresh=True)
+            yield from stream_tts_pcm(
+                key,
+                clean_text,
+                _fresh=True,
+                core_mode=core_mode,
+                immersion_tier=immersion_tier,
+            )
             return
         raise SpeechError(f"语音合成连接中断（{type(exc).__name__}）。") from None
     finally:
@@ -222,14 +269,24 @@ def stream_tts_pcm(key: str, text: str, _fresh: bool = False) -> Iterator[bytes]
                 pass
 
 
-def _stream_http_speech_pcm(key: str, text: str) -> Iterator[bytes]:
+def _stream_http_speech_pcm(
+    key: str,
+    text: str,
+    core_mode: str = "bilingual_bridge",
+    immersion_tier: str = "sprout",
+) -> Iterator[bytes]:
     """Optional standard /v1/audio/speech PCM streaming backend."""
+    speed = 1.0
+    if core_mode == "audio_immersion":
+        speed = 0.92 if immersion_tier == "explorer" else 0.86
     body = json.dumps(
         {
             "model": os.getenv("SPARKY_TTS_MODEL", "gpt-4o-mini-tts"),
             "voice": os.getenv("SPARKY_TTS_VOICE", "coral"),
             "input": text,
             "response_format": "pcm",
+            "speed": speed,
+            "instructions": tts_instructions_for(core_mode, immersion_tier),
         },
         ensure_ascii=False,
     ).encode("utf-8")

@@ -183,6 +183,7 @@ class Curriculum:
                     "slot": pat.get("slot"),
                     "sfx": pat.get("sfx"),
                     "aliases": [str(a).strip() for a in pat.get("aliases", []) if isinstance(a, str) and str(a).strip()],
+                    "explorer_hook": pat.get("explorer_hook"),
                     "examples": examples,
                     "scaffolds": scaffolds,
                 }
@@ -207,6 +208,7 @@ class Curriculum:
                     "sfx": item.get("sfx"),
                     "aliases": [str(a).strip() for a in item.get("aliases", []) if isinstance(a, str) and str(a).strip()],
                     "hook": item["hook"],
+                    "explorer_hook": item.get("explorer_hook"),
                 }
 
             unit_map[uid] = unit

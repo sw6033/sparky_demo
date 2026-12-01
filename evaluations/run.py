@@ -173,6 +173,7 @@ def run_case(case: dict, store: Store, run_judge: bool = False) -> dict:
         case.get("name", "Leo"),
         preset=case.get("preset", "fresh"),
         core_mode=case.get("core_mode"),
+        immersion_tier=case.get("immersion_tier"),
     )["profile"]["id"]
     result = {"id": case["id"], "steps": [], "failures": []}
     for index, step in enumerate(case["steps"], 1):
@@ -230,6 +231,8 @@ def run_case(case: dict, store: Store, run_judge: bool = False) -> dict:
             store.mutate_memory(profile, operation, fact_id)
         elif operation == "set_core":
             store.mutate_memory(profile, "set_core", step["core_mode"])
+        elif operation == "set_immersion_tier":
+            store.mutate_memory(profile, "set_immersion_tier", step["immersion_tier"])
         elif operation == "dream":
             store.run_dream(profile, dreamer=brain.dream_consolidate if case["mode"] == "online" else None)
         else:
@@ -244,6 +247,7 @@ def run_case(case: dict, store: Store, run_judge: bool = False) -> dict:
         output.update(
             op=operation,
             core_mode=state["core_mode"],
+            immersion_tier=state.get("effective_immersion_tier"),
             session=state["session"],
             sfx_played=state["session"]["reply"].get("sfx", []),
             language=state["language_mode"],

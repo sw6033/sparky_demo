@@ -42,6 +42,9 @@ def _new_session_state(session_num: int, opening_text: str, opening_cards: list[
         "cooldown_until_turn": 0,
         "new_targets_introduced": [],
         "dynamic_words_created": 0,
+        "immersion_dwell": {"target_id": None, "turns": 0},
+        "immersion_visited": [],
+        "auto_explorer_unlocked": False,
         "active_playlet": None,
         "ui_cards": opening_cards or [],
         "latest_reply": {
@@ -208,22 +211,41 @@ class Store:
                 "name": r["name"],
                 "preset": r["preset"],
                 "core_mode": cores.normalize_core_mode(st.get("core_mode")),
+                "immersion_tier": cores.normalize_immersion_tier(st.get("immersion_tier")),
                 "session_num": st["active_session"]["session_num"],
             })
         return out
 
-    def create_profile(self, name: str, preset: str = "fresh", core_mode: str | None = None) -> dict:
+    def create_profile(
+        self,
+        name: str,
+        preset: str = "fresh",
+        core_mode: str | None = None,
+        immersion_tier: str | None = None,
+    ) -> dict:
         pid = _uid()
         resolved_core = cores.normalize_core_mode(
-            core_mode or (cores.CORE_IMMERSION if preset == "immersion_toddler" else cores.CORE_BRIDGE)
+            core_mode
+            or (cores.CORE_IMMERSION if preset in {"immersion_toddler", "immersion_explorer"} else cores.CORE_BRIDGE)
         )
-        if preset == "immersion_toddler" or (preset == "fresh" and resolved_core == cores.CORE_IMMERSION):
-            clean_name = (name or "").strip()[:32] or "团团"
-            preset = "immersion_toddler" if preset == "immersion_toddler" else "fresh"
-            opening = f"[SFX:chime_hello] 你好呀{clean_name}！我是小狐狸！ [SFX:dog_bark] 听，汪汪！是谁来啦？"
+        resolved_tier = cores.normalize_immersion_tier(
+            immersion_tier or (cores.TIER_EXPLORER if preset == "immersion_explorer" else cores.TIER_AUTO)
+        )
+        if preset in {"immersion_toddler", "immersion_explorer"} or (preset == "fresh" and resolved_core == cores.CORE_IMMERSION):
+            is_exp = resolved_tier == cores.TIER_EXPLORER
+            clean_name = (name or "").strip()[:32] or ("果果" if is_exp else "团团")
+            preset = preset if preset in {"immersion_toddler", "immersion_explorer"} else "fresh"
+            if is_exp:
+                opening = (
+                    f"[SFX:chime_hello] 叮咚！欢迎来到小狐狸的森林树屋，{clean_name}！ "
+                    f"[SFX:door_knock] 笃笃笃，门外有位神秘动物邮差送信来啦！ [SFX:dog_bark] 你听出是谁在汪汪叫了吗？"
+                )
+            else:
+                opening = f"[SFX:chime_hello] 你好呀{clean_name}！我是小狐狸！ [SFX:dog_bark] 听，汪汪！是谁来啦？"
             state = {
                 "revision": 0,
                 "core_mode": cores.CORE_IMMERSION,
+                "immersion_tier": resolved_tier,
                 "language_mode": "chinese",
                 "mastery_ledger": {},
                 "personal_lexicon": [],
@@ -234,6 +256,7 @@ class Store:
             clean_name = (name or "").strip()[:32] or "Maya"
             state = self._seed_returning_dino(clean_name)
             state["core_mode"] = resolved_core
+            state["immersion_tier"] = resolved_tier
         else:
             clean_name = (name or "").strip()[:32] or "Leo"
             preset = "fresh"
@@ -244,6 +267,7 @@ class Store:
             state = {
                 "revision": 0,
                 "core_mode": cores.CORE_BRIDGE,
+                "immersion_tier": resolved_tier,
                 "language_mode": "bilingual",
                 "mastery_ledger": {},
                 "personal_lexicon": [],
@@ -513,6 +537,8 @@ class Store:
             },
             "revision": state["revision"],
             "core_mode": core_mode,
+            "immersion_tier": cores.normalize_immersion_tier(state.get("immersion_tier")),
+            "effective_immersion_tier": focus_preview.get("immersion_tier") if core_mode == cores.CORE_IMMERSION else None,
             "language_mode": state.get("language_mode", "bilingual"),
             "session": {
                 "id": session["id"],
@@ -660,6 +686,23 @@ class Store:
             session = state["active_session"]
             session["turn_count"] += 1
             session["ui_cards"] = ui_cards
+            if core_mode == cores.CORE_IMMERSION:
+                top_targets = focus.get("primary_targets") or []
+                top_tid = top_targets[0]["id"] if top_targets else None
+                if top_tid:
+                    prev_dwell = session.get("immersion_dwell") or {}
+                    if prev_dwell.get("target_id") == top_tid:
+                        session["immersion_dwell"] = {"target_id": top_tid, "turns": int(prev_dwell.get("turns", 0)) + 1}
+                    else:
+                        session["immersion_dwell"] = {"target_id": top_tid, "turns": 1}
+                    visited = session.setdefault("immersion_visited", [])
+                    if top_tid not in visited:
+                        visited.append(top_tid)
+                if (
+                    cores.normalize_immersion_tier(state.get("immersion_tier")) == cores.TIER_AUTO
+                    and focus.get("immersion_tier") == cores.TIER_EXPLORER
+                ):
+                    session["auto_explorer_unlocked"] = True
             reply_obj = {
                 "id": reply_id,
                 "text": clean_reply,
@@ -1020,6 +1063,10 @@ class Store:
                     state["active_session"]["ui_cards"] = []
                 elif state.get("language_mode") == "chinese":
                     state["language_mode"] = "bilingual"
+            elif op == "set_immersion_tier" and value in cores.VALID_IMMERSION_TIERS:
+                state["immersion_tier"] = value
+                state["active_session"]["auto_explorer_unlocked"] = value == cores.TIER_EXPLORER
+                mem["prebaked_next_opening"] = None
             state["revision"] += 1
             self._save(db, pid, state)
         return self.public_state(pid)

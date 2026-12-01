@@ -1,17 +1,36 @@
 {
-  "version": 1,
-  "target_age_band": "2-4",
+  "version": 2,
+  "target_age_band": "2-5",
   "core_mode": "audio_immersion",
   "session_rhythm": {
     "warmup_turns": 0,
-    "max_new_targets_per_session": 2,
+    "max_new_targets_per_session": 3,
+    "max_dwell_turns_per_target": 2,
     "bridge_interval_turns": 1,
     "cooldown_after_decline_turns": 2,
     "max_dynamic_personal_words_per_session": 0,
     "max_snowball_items_in_context": 4,
     "silence_wait_ms": 2800,
     "vad_endpoint_ms": 1350,
-    "max_clause_chars": 10
+    "max_clause_chars": 10,
+    "tiers": {
+      "sprout": {
+        "age_band": "2-3.5",
+        "label": "B1 萌芽律动档 (2-3.5岁)",
+        "max_clause_chars": 8,
+        "silence_wait_ms": 2800,
+        "vad_endpoint_ms": 1350,
+        "style": "叠词儿向语 + 听声躲猫猫 + 拍手律动"
+      },
+      "explorer": {
+        "age_band": "3.5-5",
+        "label": "B2 故事任务档 (3.5-5岁)",
+        "max_clause_chars": 14,
+        "silence_wait_ms": 3100,
+        "vad_endpoint_ms": 1150,
+        "style": "全中文声音微绘本 + 趣味二选一任务 + TPR全身动作游戏"
+      }
+    }
   },
   "mastery_stages": [
     "unseen",
@@ -21,45 +40,47 @@
     "mastered"
   ],
   "teaching_moves": {
-    "companionship_only": "Pure rhythmic comfort or playful sound reaction in 2-6 character Mandarin Motherese without introducing new words.",
-    "sound_ostension": "Play a concrete acoustic icon [SFX:...] first, then model the Mandarin word slowly with vivid reduplication or onomatopoeia.",
-    "dora_call_pause": "Play an acoustic cue and ask a 3-6 character playful question ('咦？谁来啦？'), leaving space for the toddler to vocalize, echo, or listen.",
-    "echo_rhythm_invite": "Celebrate any babble or sound from the toddler with [SFX:happy_cheer] and invite a rhythmic 2-4 character echo ('汪汪，小狗！').",
-    "peekaboo_sound_guess": "Play ONLY the signature sound effect [SFX:...] so the toddler can call out the familiar Mandarin word before Sparky reveals it.",
-    "snowball_chant": "Weave an already-familiar Mandarin word into a joyful greeting or clapping chant.",
-    "cooldown": "Gentle soothing voice or lullaby pause when the toddler says 不要 or sounds tired."
+    "companionship_only": "Pure rhythmic comfort or playful sound reaction in Mandarin without introducing new words.",
+    "sound_ostension": "Play a concrete acoustic icon [SFX:...] first, then model the Mandarin word clearly in context.",
+    "dora_call_pause": "Play an acoustic cue and ask a playful suspense question, leaving space for the child to vocalize or listen.",
+    "echo_rhythm_invite": "Celebrate any vocalization or fuzzy pronunciation with [SFX:happy_cheer], gently recast the crisp Mandarin word, and invite rhythmic echo.",
+    "peekaboo_sound_guess": "Play ONLY the signature sound effect [SFX:...] so the child can call out the familiar Mandarin word before Sparky reveals it.",
+    "story_choice_mission": "For 3.5-5y Explorer tier: weave target words into a 2-sentence pure-Mandarin audio story mission with a playful choice.",
+    "tpr_action_quest": "Invite a physical body action (clap, jump, freeze like a statue, stomp like a dino) paired with rhythmic SFX.",
+    "snowball_chant": "Weave an already-familiar Mandarin word into a joyful greeting, story transition, or clapping chant.",
+    "cooldown": "Gentle soothing voice or lullaby pause when the child says 不要 or sounds tired."
   },
   "mastery_ladder": {
     "unseen": {
       "label": "未接触",
-      "allowed_moves": ["sound_ostension"],
-      "goal": "先放具象音效再慢速说出核心中文词（听声辨物建立第一印象），绝不空口提问。"
+      "allowed_moves": ["sound_ostension", "story_choice_mission"],
+      "goal": "先放具象音效再在儿向语或微绘本情境中自然带出核心中文词，绝不空口提问。"
     },
     "exposed": {
       "label": "已听声效示范",
-      "allowed_moves": ["dora_call_pause", "echo_rhythm_invite", "sound_ostension"],
-      "goal": "用朵拉式留白悬念诱发回应：宝宝发出奶音/笑声即算参与，沉默超3秒则开心自问自答揭晓。"
+      "allowed_moves": ["dora_call_pause", "echo_rhythm_invite", "story_choice_mission", "tpr_action_quest", "sound_ostension"],
+      "goal": "用朵拉式悬念或微绘本任务诱发回应：奶音/近音即算参与，沉默超3秒则开心自问自答推进。"
     },
     "scaffolded": {
       "label": "发声参与互动",
-      "allowed_moves": ["echo_rhythm_invite", "peekaboo_sound_guess"],
-      "goal": "借拟声词或节拍（汪汪/啪啪/啊呜）引导跟读出单字或叠词。"
+      "allowed_moves": ["echo_rhythm_invite", "peekaboo_sound_guess", "story_choice_mission", "tpr_action_quest"],
+      "goal": "借拟声词、近音重铸（Recast）或二选一剧情任务，引导自然说出目标词。"
     },
     "practiced": {
       "label": "能跟说词句",
-      "allowed_moves": ["peekaboo_sound_guess", "snowball_chant"],
-      "goal": "只放纯音效不喂答案，检验宝宝能否听声主动喊出中文词。"
+      "allowed_moves": ["peekaboo_sound_guess", "story_choice_mission", "tpr_action_quest", "snowball_chant"],
+      "goal": "只放纯音效或给出任务情境不直接喂词，检验能否听声主动说出中文词。"
     },
     "mastered": {
       "label": "听音秒懂熟词",
-      "allowed_moves": ["snowball_chant"],
-      "goal": "进入跨场熟词儿歌池，在开机招呼与律动中自然复现。"
+      "allowed_moves": ["snowball_chant", "story_choice_mission"],
+      "goal": "进入跨场熟词池，在开场招呼与连续广播剧任务中自然复现。"
     }
   },
   "scaffolding_principles": [
-    "Acoustic Ground Truth replaces English & screens: ALWAYS pair concrete nouns/actions with their real [SFX:...] sound effect and onomatopoeia.",
-    "Motherese brevity: keep every clause to 2-8 Chinese characters, slow, warm, repetitive, and musical; zero English explanations.",
-    "Fail-forward carousel (never dead-end): celebrate exact words, warmly affirm baby babbles/giggles, and cheerfully self-reveal when the child stays silent.",
-    "Prune purely visual concepts: teach only sound-rich animals, eating/drinking, body rhythm actions, and emotional social rituals."
+    "Acoustic Ground Truth replaces English & screens: ALWAYS pair concrete nouns/actions with real [SFX:...] sound effects.",
+    "Tiered age adaptation (2-5y): Sprout (2-3.5y) uses 2-8 char reduplicated Motherese; Explorer (3.5-5y) uses 6-14 char pure-Mandarin mini-story quests and TPR body games without babyish boredom.",
+    "Fuzzy phonetic generosity: accept toddler near-homophones (e.g. 小斗->小狗, 平果->苹果) as valid speech attempts and warmly recast the standard pronunciation without criticism.",
+    "Carousel 2-turn max dwell: never repeat the same unpracticed target for more than 2 consecutive turns; smoothly transition the mini-story to the next character/scene on turn 3."
   ]
 }

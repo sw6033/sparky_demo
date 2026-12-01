@@ -109,13 +109,18 @@ function renderCompanionScreen() {
   if (!state) return;
 
   const isImmersion = state.core_mode === "audio_immersion";
+  const effTier = state.effective_immersion_tier || state.inspector?.focus?.immersion_tier || "sprout";
   voice.endpointOverrideMs = isImmersion ? (state.inspector?.focus?.vad_endpoint_ms || 1350) : null;
 
   $("sessionBadge").textContent = `Session ${state.session.session_num} · ${state.profile.name}`;
   const coreBadge = $("coreBadge");
   if (coreBadge) {
     coreBadge.dataset.core = state.core_mode || "bilingual_bridge";
-    coreBadge.textContent = isImmersion ? "Core B · 2-4岁无屏沉浸" : "Core A · 5-8岁双语桥接";
+    coreBadge.textContent = isImmersion
+      ? effTier === "explorer"
+        ? "Core B2 · 3.5-5岁故事闯关"
+        : "Core B1 · 2-3.5岁萌芽律动"
+      : "Core A · 5-8岁双语桥接";
   }
   const voiceTag = appData.capabilities.voice_enabled
     ? "OpenAI Cascade"
@@ -217,6 +222,8 @@ function renderInspector() {
   }
   const isImmersion = state.core_mode === "audio_immersion";
   if ($("coreModeSelect")) $("coreModeSelect").value = state.core_mode || "bilingual_bridge";
+  if ($("immersionTierRow")) $("immersionTierRow").hidden = !isImmersion;
+  if ($("immersionTierSelect")) $("immersionTierSelect").value = state.immersion_tier || "auto";
   $("langModeSelect").value = state.language_mode || "bilingual";
   $("langModeSelect").disabled = isImmersion;
 
@@ -228,13 +235,24 @@ function renderInspector() {
   const snowballTxt = (focus.snowball_familiar_bank || []).map(s => s.zh).join("、") || "暂无熟词";
   const focusBox = $("focusSummary");
   focusBox.replaceChildren();
-  for (const line of [
-    `当前激活内核: ${isImmersion ? "Core B · 无屏纯语音沉浸 (2-4岁)" : "Core A · 英语桥接伴学 (5-8岁)"}`,
-    `节奏档位: ${focus.rhythm_mode || "—"}`,
+  const focusLines = [
+    `当前激活内核: ${
+      isImmersion
+        ? `Core B · ${focus.immersion_tier_label || "2-5岁无屏纯语音沉浸"}`
+        : "Core A · 英语桥接伴学 (5-8岁)"
+    }`,
+    ...(isImmersion
+      ? [
+          `微剧场节拍: ${focus.carousel_beat || "scene_setup"}${
+            focus.transition_from ? ` (由「${focus.transition_from}」平滑转场)` : ""
+          }`,
+        ]
+      : [`节奏档位: ${focus.rhythm_mode || "—"}`]),
     `当前主攻单元: ${focus.active_unit?.title || "—"}`,
     `本轮候选目标: ${targetsTxt}`,
     `滚雪球熟词池: ${snowballTxt}`,
-  ]) {
+  ];
+  for (const line of focusLines) {
     const d = document.createElement("div");
     d.textContent = line;
     focusBox.append(d);
@@ -330,6 +348,7 @@ function renderInspector() {
         source: tr.source,
         sparky: tr.reply_text,
         sfx: tr.meta?.sfx_played,
+        fuzzy_recast: tr.meta?.fuzzy_recast,
         observations: tr.meta?.applied_observations,
         delivery: tr.delivery?.delivery,
         timing: tr.timing,
@@ -780,17 +799,58 @@ if ($("newImmersionBtn")) {
   $("newImmersionBtn").onclick = async () => {
     cancelInFlightTurn();
     player.ensureContext();
-    const name = window.prompt("输入低龄无屏沉浸测试宝宝昵称：", "团团");
+    const name = window.prompt("输入 2-3.5岁萌芽律动测试宝宝昵称：", "团团");
     if (name === null) return;
-    const res = await apiJson("/api/profile", { op: "create", name: name || "团团", preset: "immersion_toddler" });
+    const res = await apiJson("/api/profile", {
+      op: "create",
+      name: name || "团团",
+      preset: "immersion_toddler",
+      immersion_tier: "sprout",
+    });
     appData.profiles = res.profiles;
     appData.state = res.state;
     appData.traces = res.traces;
     localStorage.setItem("sparky.v2.profile", res.state.profile.id);
     $("heardPill").hidden = true;
     renderAll();
-    status("已创建 2-4岁无屏纯语音沉浸画像（Core B）：全中文母语韵律 + 24kHz 声音锚点 + 朵拉式三路兜底！");
+    status("已创建 B1 萌芽律动画像（2-3.5岁）：慢速叠词儿向语 + 24kHz 声音锚点 + 近音容错！");
     speakCurrentReply();
+  };
+}
+
+if ($("newExplorerBtn")) {
+  $("newExplorerBtn").onclick = async () => {
+    cancelInFlightTurn();
+    player.ensureContext();
+    const name = window.prompt("输入 3.5-5岁全中文故事闯关儿童昵称：", "果果");
+    if (name === null) return;
+    const res = await apiJson("/api/profile", {
+      op: "create",
+      name: name || "果果",
+      preset: "immersion_explorer",
+      immersion_tier: "explorer",
+    });
+    appData.profiles = res.profiles;
+    appData.state = res.state;
+    appData.traces = res.traces;
+    localStorage.setItem("sparky.v2.profile", res.state.profile.id);
+    $("heardPill").hidden = true;
+    renderAll();
+    status("已创建 B2 故事任务画像（3.5-5岁）：全中文零英语森林微绘本 + 趣味二选一 + 动作闯关！");
+    speakCurrentReply();
+  };
+}
+
+if ($("immersionTierSelect")) {
+  $("immersionTierSelect").onchange = async () => {
+    const pid = appData.state?.profile?.id;
+    if (!pid) return;
+    cancelInFlightTurn();
+    const tierVal = $("immersionTierSelect").value;
+    const res = await apiJson("/api/memory", { profile: pid, op: "set_immersion_tier", value: tierVal });
+    appData.state = res.state;
+    renderAll();
+    status(`已更新 Core B 沉浸分档为：${res.state.inspector?.focus?.immersion_tier_label || tierVal}`);
   };
 }
 

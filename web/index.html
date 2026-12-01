@@ -114,7 +114,10 @@
           <button type="button" id="newFreshBtn" class="btn secondary small">+ 5-8岁双语新画像 (Core A)</button>
           <button type="button" id="newReturningBtn" class="btn secondary small">+ 恐龙迷老朋友 Maya (S2)</button>
         </div>
-        <button type="button" id="newImmersionBtn" class="btn secondary small full-width">+ 👶 2-4岁无屏纯语音沉浸 团团 (Core B)</button>
+        <div class="btn-grid" style="margin-top:6px">
+          <button type="button" id="newImmersionBtn" class="btn secondary small">+ 🐣 2-3岁萌芽律动 团团 (B1)</button>
+          <button type="button" id="newExplorerBtn" class="btn secondary small">+ 🦊 4-5岁故事闯关 果果 (B2)</button>
+        </div>
         <button type="button" id="nextSessionBtn" class="btn accent full-width">⏭ 结束本场 → 归档记忆并开启下一场 (Next Session)</button>
       </section>
 
@@ -130,7 +133,14 @@
         <div class="profile-row">
           <select id="coreModeSelect" aria-label="切换教学内核">
             <option value="bilingual_bridge">Core A · 5-8岁英语桥接核 (Bilingual Bridge)</option>
-            <option value="audio_immersion">Core B · 2-4岁无屏纯语音沉浸核 (Audio Immersion)</option>
+            <option value="audio_immersion">Core B · 2-5岁无屏纯语音沉浸核 (Audio Immersion)</option>
+          </select>
+        </div>
+        <div class="profile-row" id="immersionTierRow" hidden>
+          <select id="immersionTierSelect" aria-label="切换沉浸心智分档">
+            <option value="auto">🌱 自动演进 (Auto · 随单元通关或句长自动升档)</option>
+            <option value="sprout">🐣 B1 萌芽叠词律动档 (2–3.5岁 · 慢速儿向语)</option>
+            <option value="explorer">🦊 B2 全中文故事任务档 (3.5–5岁 · 微绘本闯关)</option>
           </select>
         </div>
         <div id="focusSummary" class="kv-box"></div>

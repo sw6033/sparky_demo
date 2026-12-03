@@ -2,7 +2,53 @@
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { readNdjsonStream, PcmStreamPlayer, downsampleTo24kInt16, int16ChunksToBase64 } = require("../web/voice.js");
+const { readNdjsonStream, PcmStreamPlayer, VoiceController, downsampleTo24kInt16, int16ChunksToBase64 } = require("../web/voice.js");
+
+test("VoiceController submits the recording when the final stream chunk cannot be confirmed", async t => {
+  const originalRecorder = globalThis.MediaRecorder;
+  t.after(() => { globalThis.MediaRecorder = originalRecorder; });
+  globalThis.MediaRecorder = class {
+    start() { this.state = "recording"; }
+    stop() {
+      this.state = "inactive";
+      this.ondataavailable({ data: new Blob([new Uint8Array(480)]) });
+      this.finished = this.onstop();
+    }
+  };
+
+  for (const [label, upload, expectStream] of [
+    ["acknowledged", async () => ({ ok: true }), "tail-stream"],
+    ["failed", async () => { throw new Error("upload failed"); }, null],
+    ["timed out", () => new Promise(() => {}), null],
+  ]) {
+    await t.test(label, async () => {
+      const cancelled = [];
+      const utterances = [];
+      const voice = new VoiceController({
+        player: { speaking: false },
+        onAsrChunk: upload,
+        onAsrCancel: id => cancelled.push(id),
+        onUtterance: (...args) => utterances.push(args),
+        onError: error => { throw error; },
+      });
+      voice.active = true;
+      voice.stream = {};
+      voice._beginSegmentRecorder();
+      voice.speechStartedAt = Date.now() - 700;
+      voice.lastVoiceAt = Date.now() - 200;
+      voice.asrStreamId = "tail-stream";
+      voice.pendingPcm = [new Int16Array([123])];
+      voice.pendingSamples = 1;
+      const recorder = voice.recorder;
+      voice.finishUtterance();
+      await recorder.finished;
+      assert.equal(utterances.length, 1);
+      assert.equal(Buffer.from(utterances[0][0], "base64").length, 480);
+      assert.equal(utterances[0][3], expectStream);
+      assert.deepEqual(cancelled, expectStream ? [] : ["tail-stream"]);
+    });
+  }
+});
 
 test("readNdjsonStream parses split UTF-8 NDJSON chunks cleanly", async () => {
   const encoder = new TextEncoder();

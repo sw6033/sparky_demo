@@ -168,7 +168,6 @@ class LiveAsrSession:
 
         self._lock = threading.Lock()
         self.deltas: list[str] = []
-        self.last_delta_at: float = 0.0
         self.completed_transcript: str | None = None
         self.error_msg: str | None = None
         self.total_pcm_bytes = 0
@@ -199,41 +198,22 @@ class LiveAsrSession:
         with self._lock:
             return "".join(self.deltas).strip()
 
-    def finish(self, vad_ms: float = 0.0) -> tuple[str, dict]:
+    def finish(self) -> tuple[str, dict]:
         t0 = time.monotonic()
-        self._flushed_event.wait(timeout=4.0)
+        if not self._flushed_event.wait(timeout=4.0):
+            self.cancel()
+            raise SpeechError("流式语音上传未完成。")
         with self._lock:
             if self.error_msg:
                 raise SpeechError(self.error_msg)
             has_deltas = bool("".join(self.deltas).strip())
-            quiet_sec = (time.monotonic() - self.last_delta_at) if self.last_delta_at else 0.0
             total_bytes = self.total_pcm_bytes
 
         if total_bytes < 3200 and not has_deltas:
             self._cmd_q.put(("cancel", None))
             return "", {"asr_mode": "empty_short", "asr_post_vad_ms": round((time.monotonic() - t0) * 1000, 1)}
 
-        # If deltas already arrived and user either paused through VAD (>=600ms) or deltas are already quiet (>=160ms),
-        # confirm deltas stay quiet for >=160ms and harvest in ~0ms without paying a cross-ocean commit round trip!
-        # If deltas are still actively arriving (e.g. instant push-to-talk release), fall through to explicit commit.
-        if has_deltas and (vad_ms >= 600.0 or quiet_sec >= 0.16):
-            settle_deadline = time.monotonic() + 0.18
-            while time.monotonic() < settle_deadline:
-                with self._lock:
-                    q_now = (time.monotonic() - self.last_delta_at) if self.last_delta_at else 0.0
-                if q_now >= 0.16:
-                    break
-                time.sleep(0.015)
-            with self._lock:
-                if self.error_msg:
-                    raise SpeechError(self.error_msg)
-                q_final = (time.monotonic() - self.last_delta_at) if self.last_delta_at else 0.0
-                harvested = "".join(self.deltas).strip()
-            if harvested and q_final >= 0.14:
-                self._cmd_q.put(("clear_and_park", None))
-                return harvested, {"asr_mode": "live_stream_harvest", "asr_post_vad_ms": round((time.monotonic() - t0) * 1000, 1)}
-
-        # Fallback to explicit commit (e.g., instant push-to-talk release without trailing silence frames)
+        # The transcription service can emit the last word only after the audio buffer is committed.
         self._cmd_q.put(("commit", None))
         if not self._completed_event.wait(timeout=6.0):
             self._cmd_q.put(("cancel", None))
@@ -241,7 +221,9 @@ class LiveAsrSession:
         with self._lock:
             if self.error_msg:
                 raise SpeechError(self.error_msg)
-            final_txt = (self.completed_transcript if self.completed_transcript is not None else "".join(self.deltas)).strip()
+            if self.completed_transcript is None:
+                raise SpeechError("流式语音转写未返回最终文本。")
+            final_txt = self.completed_transcript.strip()
         return final_txt, {"asr_mode": "live_stream_commit", "asr_post_vad_ms": round((time.monotonic() - t0) * 1000, 1)}
 
     def cancel(self) -> None:
@@ -300,6 +282,7 @@ class LiveAsrSession:
                 self._configure_ws(ws)
 
             deadline = time.monotonic() + 45.0
+            commit_sent = False
             while time.monotonic() < deadline:
                 # 1. Drain outbound commands first
                 while True:
@@ -324,19 +307,7 @@ class LiveAsrSession:
                     elif cmd == "commit":
                         _set_ws_timeout(ws, 10.0)
                         ws.send(json.dumps({"type": "input_audio_buffer.commit"}))
-                    elif cmd == "clear_and_park":
-                        _set_ws_timeout(ws, 4.0)
-                        ws.send(json.dumps({"type": "input_audio_buffer.clear"}))
-                        clr_deadline = time.monotonic() + 4.0
-                        while time.monotonic() < clr_deadline:
-                            ev = json.loads(ws.recv())
-                            if ev.get("type") == "input_audio_buffer.cleared":
-                                connections.asr_pool.put(pool_key, ws)
-                                ws = None
-                                return
-                            if ev.get("type") == "error":
-                                return
-                        return
+                        commit_sent = True
                     elif cmd == "cancel":
                         return
 
@@ -358,15 +329,17 @@ class LiveAsrSession:
                     if delta:
                         with self._lock:
                             self.deltas.append(delta)
-                            self.last_delta_at = time.monotonic()
-                elif ev_type == "conversation.item.input_audio_transcription.completed":
+                elif ev_type == "conversation.item.input_audio_transcription.completed" and commit_sent:
+                    transcript = ev.get("transcript")
+                    if not isinstance(transcript, str):
+                        raise SpeechError("流式语音转写未返回最终文本。")
                     with self._lock:
-                        self.completed_transcript = ev.get("transcript", "")
+                        self.completed_transcript = transcript
                     self._completed_event.set()
                     connections.asr_pool.put(pool_key, ws)
                     ws = None
                     return
-                elif ev_type == "error":
+                elif ev_type in {"error", "conversation.item.input_audio_transcription.failed"}:
                     with self._lock:
                         self.error_msg = "流式语音转写服务返回错误。"
                     self._flushed_event.set()
@@ -421,12 +394,12 @@ def append_asr_stream_chunk(
     return sess.append_pcm(pcm_bytes)
 
 
-def finish_asr_stream(stream_id: str, vad_ms: float = 0.0) -> tuple[str, dict]:
+def finish_asr_stream(stream_id: str) -> tuple[str, dict]:
     with _live_asr_lock:
         sess = _live_asr_sessions.pop(stream_id, None)
     if sess is None:
         raise SpeechError("未找到对应的流式语音会话。")
-    return sess.finish(vad_ms=vad_ms)
+    return sess.finish()
 
 
 def cancel_asr_stream(stream_id: str) -> None:

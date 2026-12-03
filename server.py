@@ -123,10 +123,8 @@ class SparkyHandler(BaseHTTPRequestHandler):
                 t0 = time.monotonic()
                 used_live_stream = False
                 if asr_stream_id:
-                    raw_vad_ms = body.get("vad_ms")
-                    client_vad_ms = float(raw_vad_ms) if isinstance(raw_vad_ms, (int, float)) and 0 <= raw_vad_ms <= 60000 else 0.0
                     try:
-                        user_text, live_asr_meta = speech.finish_asr_stream(asr_stream_id, vad_ms=client_vad_ms)
+                        user_text, live_asr_meta = speech.finish_asr_stream(asr_stream_id)
                         timing["asr_ms"] = diagnostics.elapsed(t0)
                         timing["asr_post_vad_ms"] = live_asr_meta.get("asr_post_vad_ms", timing["asr_ms"])
                         asr_mode = live_asr_meta.get("asr_mode", "live_stream")

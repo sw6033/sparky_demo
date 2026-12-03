@@ -480,9 +480,12 @@ class VoiceController {
     const seq = this.asrSeq++;
     this.asrChain = this.asrChain
       .then(async () => {
-        if (this.asrFailed) return;
+        if (this.asrStreamId !== streamId || this.asrFailed) return;
         const res = await this.onAsrChunk(streamId, seq, b64);
-        if (res && res.partial && this.asrStreamId === streamId) {
+        if (this.asrStreamId !== streamId) return;
+        if (!res?.ok) {
+          this.asrFailed = true;
+        } else if (res.partial) {
           this.onPartialTranscript(res.partial);
         }
       })
@@ -496,6 +499,7 @@ class VoiceController {
     this.asrStreamId = null;
     this.asrSeq = 0;
     this.asrFailed = false;
+    this.asrChain = Promise.resolve();
     this.pendingPcm = [];
     this.pendingSamples = 0;
     if (sid) {
@@ -539,30 +543,37 @@ class VoiceController {
         return;
       }
       try {
+        this.processingTurn = true;
         this._flushAsrPcm(true);
-        const committedStreamId = !this.asrFailed ? this.asrStreamId : null;
-        const pendingChain = this.asrChain;
-        this.asrStreamId = null;
-        this.asrFailed = false;
-        this.pendingPcm = [];
-        this.pendingSamples = 0;
+        const streamId = this.asrStreamId;
 
         const blob = new Blob(recChunks, { type: this.mediaType });
         const bytes = new Uint8Array(await blob.arrayBuffer());
         if (bytes.length < 400) {
-          if (committedStreamId) {
-            try { this.onAsrCancel(committedStreamId); } catch {}
-          }
-          if (this.handsFree && this.active && !this.processingTurn) this._beginSegmentRecorder(false);
+          this._abortLiveAsrStream();
+          this.setProcessing(false);
           return;
         }
-        this.processingTurn = true;
         let bin = "";
         for (let i = 0; i < bytes.length; i += 8192) {
           bin += String.fromCharCode(...bytes.subarray(i, i + 8192));
         }
-        if (committedStreamId) {
-          await Promise.race([pendingChain, new Promise(r => setTimeout(r, 1200))]);
+        let committedStreamId = null;
+        if (streamId) {
+          const uploaded = await Promise.race([
+            this.asrChain.then(() => this.asrStreamId === streamId && !this.asrFailed),
+            new Promise(resolve => setTimeout(() => resolve(false), 1200)),
+          ]);
+          if (uploaded && this.asrStreamId === streamId) {
+            committedStreamId = streamId;
+            this.asrStreamId = null;
+          } else if (this.asrStreamId === streamId) {
+            this._abortLiveAsrStream();
+          }
+        }
+        if (!this.active || this.discardOnStop) {
+          this.processingTurn = false;
+          return;
         }
         const vadMs = Date.now() - (lastVoice || Date.now());
         if (!this.handsFree) {

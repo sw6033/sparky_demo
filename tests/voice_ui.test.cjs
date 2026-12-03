@@ -2,7 +2,7 @@
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { readNdjsonStream, PcmStreamPlayer } = require("../web/voice.js");
+const { readNdjsonStream, PcmStreamPlayer, downsampleTo24kInt16, int16ChunksToBase64 } = require("../web/voice.js");
 
 test("readNdjsonStream parses split UTF-8 NDJSON chunks cleanly", async () => {
   const encoder = new TextEncoder();
@@ -110,4 +110,23 @@ test("PcmStreamPlayer schedules 16-bit PCM chunks and emits delivery & interrupt
   player.stop(true);
   assert.equal(receipts[receipts.length - 1].status, "interrupted");
   assert.equal(receipts[receipts.length - 1].seg, 1);
+});
+
+test("downsampleTo24kInt16 and int16ChunksToBase64 pack 24kHz PCM16 cleanly", () => {
+  global.btoa = bin => Buffer.from(bin, "binary").toString("base64");
+
+  // 48kHz -> 24kHz averages pairs and clamps out-of-range floats
+  const src48k = new Float32Array([0.5, 0.5, -1.5, -0.5, 0.0, 1.0]);
+  const pcm24k = downsampleTo24kInt16(src48k, 48000);
+  assert.equal(pcm24k.length, 3);
+  assert.equal(pcm24k[0], Math.round(0.5 * 32767));
+  assert.equal(pcm24k[1], -32768);
+  assert.equal(pcm24k[2], Math.round(0.5 * 32767));
+
+  const b64 = int16ChunksToBase64([pcm24k.subarray(0, 2), pcm24k.subarray(2)]);
+  const decoded = Buffer.from(b64, "base64");
+  assert.equal(decoded.length, 6);
+  assert.equal(decoded.readInt16LE(0), pcm24k[0]);
+  assert.equal(decoded.readInt16LE(2), -32768);
+  assert.equal(decoded.readInt16LE(4), pcm24k[2]);
 });

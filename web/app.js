@@ -432,9 +432,25 @@ function triggerWarmup(force = false) {
 const voice = new VoiceController({
   player,
   onSpeechStart: () => triggerWarmup(false),
-  onUtterance: async (audioB64, media, vadMs) => {
+  onAsrChunk: async (streamId, seq, pcmB64) => {
+    const pid = appData.state?.profile?.id;
+    if (!pid || !appData.capabilities?.voice_enabled) return null;
+    return apiJson("/api/asr/chunk", { profile: pid, stream: streamId, seq, pcm: pcmB64 });
+  },
+  onAsrCancel: streamId => {
+    if (appData.capabilities?.voice_enabled) {
+      apiJson("/api/asr/cancel", { stream: streamId }).catch(() => {});
+    }
+  },
+  onPartialTranscript: partial => {
+    if (partial) {
+      $("heardPill").hidden = false;
+      $("heardPill").textContent = `正在听："${partial}…"`;
+    }
+  },
+  onUtterance: async (audioB64, media, vadMs, asrStream) => {
     consecutiveAutoSilenceTurns = 0;
-    await sendTurn({ audio: audioB64, media, vadMs }, true, "speech");
+    await sendTurn({ audio: audioB64, media, vadMs, asrStream }, true, "speech");
   },
   onBargeIn: () => {
     consecutiveAutoSilenceTurns = 0;
@@ -544,7 +560,12 @@ async function sendTurn(input, isAudioPayload = false, signal = "speech") {
     want_audio: Boolean(appData.capabilities.voice_enabled || isImmersion),
     receipts,
     ...(isAudioPayload
-      ? { audio: input.audio, media: input.media }
+      ? {
+          audio: input.audio,
+          media: input.media,
+          ...(vadMs != null ? { vad_ms: vadMs } : {}),
+          ...(input.asrStream ? { asr_stream: input.asrStream } : {}),
+        }
       : signal === "speech"
         ? { text: String(input) }
         : {}),

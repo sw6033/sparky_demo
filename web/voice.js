@@ -195,8 +195,64 @@ class PcmStreamPlayer {
   }
 }
 
+function downsampleTo24kInt16(float32Samples, inputRate = 48000) {
+  if (!float32Samples || float32Samples.length === 0) return new Int16Array(0);
+  if (inputRate === 24000) {
+    const out = new Int16Array(float32Samples.length);
+    for (let i = 0; i < float32Samples.length; i++) {
+      const s = Math.max(-1, Math.min(1, float32Samples[i]));
+      out[i] = s < 0 ? Math.round(s * 32768) : Math.round(s * 32767);
+    }
+    return out;
+  }
+  const ratio = inputRate / 24000;
+  const outLength = Math.floor(float32Samples.length / ratio);
+  if (outLength <= 0) return new Int16Array(0);
+  const out = new Int16Array(outLength);
+  for (let i = 0; i < outLength; i++) {
+    const start = Math.floor(i * ratio);
+    const end = Math.max(start + 1, Math.min(float32Samples.length, Math.floor((i + 1) * ratio)));
+    let sum = 0;
+    for (let j = start; j < end; j++) sum += float32Samples[j];
+    const avg = Math.max(-1, Math.min(1, sum / (end - start)));
+    out[i] = avg < 0 ? Math.round(avg * 32768) : Math.round(avg * 32767);
+  }
+  return out;
+}
+
+function int16ChunksToBase64(chunks) {
+  let totalSamples = 0;
+  for (const c of chunks) totalSamples += c.length;
+  if (totalSamples === 0) return "";
+  const byteBuf = new Uint8Array(totalSamples * 2);
+  const view = new DataView(byteBuf.buffer);
+  let offset = 0;
+  for (const c of chunks) {
+    for (let i = 0; i < c.length; i++) {
+      view.setInt16(offset, c[i], true);
+      offset += 2;
+    }
+  }
+  let bin = "";
+  for (let i = 0; i < byteBuf.length; i += 8192) {
+    bin += String.fromCharCode(...byteBuf.subarray(i, i + 8192));
+  }
+  return btoa(bin);
+}
+
 class VoiceController {
-  constructor({ player, onUtterance, onBargeIn, onMicLevel, onStateChange, onError, onSpeechStart = () => {} }) {
+  constructor({
+    player,
+    onUtterance,
+    onBargeIn,
+    onMicLevel,
+    onStateChange,
+    onError,
+    onSpeechStart = () => {},
+    onAsrChunk = null,
+    onAsrCancel = () => {},
+    onPartialTranscript = () => {},
+  }) {
     this.player = player;
     this.onUtterance = onUtterance;
     this.onBargeIn = onBargeIn;
@@ -204,19 +260,35 @@ class VoiceController {
     this.onStateChange = onStateChange;
     this.onError = onError;
     this.onSpeechStart = onSpeechStart;
+    this.onAsrChunk = onAsrChunk;
+    this.onAsrCancel = onAsrCancel;
+    this.onPartialTranscript = onPartialTranscript;
 
     this.handsFree = true;
     this.endpointOverrideMs = null;
     this.active = false;
+    this.stoppingUtterance = false;
     this.capturingUtterance = false;
     this.stream = null;
     this.audioCtx = null;
+    this.pcmNode = null;
+    this.muteGain = null;
     this.meterTimer = null;
     this.recorder = null;
     this.mediaType = "";
     this.chunks = [];
     this.noiseFloor = 0.004;
     this.bargeFrames = 0;
+
+    // Live streaming ASR buffer state (24kHz Int16 PCM + 250ms pre-roll)
+    this.preRollPcm = [];
+    this.preRollSamples = 0;
+    this.pendingPcm = [];
+    this.pendingSamples = 0;
+    this.asrStreamId = null;
+    this.asrSeq = 0;
+    this.asrChain = Promise.resolve();
+    this.asrFailed = false;
   }
 
   async start() {
@@ -242,6 +314,7 @@ class VoiceController {
     const analyser = this.audioCtx.createAnalyser();
     analyser.fftSize = 1024;
     source.connect(analyser);
+    await this._attachPcmTap(source);
     const samples = new Float32Array(analyser.fftSize);
 
     this.active = true;
@@ -281,6 +354,7 @@ class VoiceController {
       }
 
       this.bargeFrames = 0;
+      if (this.stoppingUtterance) return;
       if (!this.recorder || this.recorder.state !== "recording") {
         if (this.handsFree && !this.processingTurn) {
           this._beginSegmentRecorder(false);
@@ -293,6 +367,8 @@ class VoiceController {
         if (!this.speechStartedAt) {
           this.speechStartedAt = now;
           this.onSpeechStart("voice_onset");
+          this._ensureLiveAsrStream();
+          this._flushAsrPcm(true);
         }
         this.lastVoiceAt = now;
       } else {
@@ -315,44 +391,186 @@ class VoiceController {
     }, 90);
   }
 
+  async _attachPcmTap(source) {
+    if (!this.onAsrChunk || !this.audioCtx) return;
+    const rate = this.audioCtx.sampleRate || 48000;
+    const onFloatFrame = floatSamples => {
+      if (!this.active || this.player.speaking || this.processingTurn || this.stoppingUtterance) return;
+      const pcm16 = downsampleTo24kInt16(floatSamples, rate);
+      if (!pcm16.length) return;
+      if (!this.speechStartedAt) {
+        this.preRollPcm.push(pcm16);
+        this.preRollSamples += pcm16.length;
+        while (this.preRollSamples > 6000 && this.preRollPcm.length > 1) {
+          this.preRollSamples -= this.preRollPcm.shift().length;
+        }
+      } else {
+        this._ensureLiveAsrStream();
+        this.pendingPcm.push(pcm16);
+        this.pendingSamples += pcm16.length;
+        if (this.pendingSamples >= 2880) {
+          this._flushAsrPcm(false);
+        }
+      }
+    };
+
+    if (this.audioCtx.audioWorklet && typeof Blob !== "undefined" && typeof URL !== "undefined") {
+      try {
+        const workletCode = `
+          class SparkyPcmTap extends AudioWorkletProcessor {
+            process(inputs) {
+              const ch = inputs[0] && inputs[0][0];
+              if (ch && ch.length) this.port.postMessage(ch);
+              return true;
+            }
+          }
+          registerProcessor("sparky-pcm-tap", SparkyPcmTap);
+        `;
+        const blobUrl = URL.createObjectURL(new Blob([workletCode], { type: "application/javascript" }));
+        try {
+          await this.audioCtx.audioWorklet.addModule(blobUrl);
+        } finally {
+          URL.revokeObjectURL(blobUrl);
+        }
+        const node = new AudioWorkletNode(this.audioCtx, "sparky-pcm-tap");
+        node.port.onmessage = ev => onFloatFrame(ev.data);
+        this.muteGain = this.audioCtx.createGain();
+        this.muteGain.gain.value = 0;
+        source.connect(node);
+        node.connect(this.muteGain);
+        this.muteGain.connect(this.audioCtx.destination);
+        this.pcmNode = node;
+        return;
+      } catch {}
+    }
+
+    if (this.audioCtx.createScriptProcessor) {
+      const proc = this.audioCtx.createScriptProcessor(2048, 1, 1);
+      proc.onaudioprocess = ev => onFloatFrame(ev.inputBuffer.getChannelData(0));
+      this.muteGain = this.audioCtx.createGain();
+      this.muteGain.gain.value = 0;
+      source.connect(proc);
+      proc.connect(this.muteGain);
+      this.muteGain.connect(this.audioCtx.destination);
+      this.pcmNode = proc;
+    }
+  }
+
+  _ensureLiveAsrStream() {
+    if (!this.onAsrChunk || this.asrStreamId || this.asrFailed) return;
+    this.asrStreamId = crypto.randomUUID();
+    this.asrSeq = 0;
+    if (this.preRollPcm.length) {
+      this.pendingPcm.unshift(...this.preRollPcm);
+      this.pendingSamples += this.preRollSamples;
+      this.preRollPcm = [];
+      this.preRollSamples = 0;
+    }
+  }
+
+  _flushAsrPcm(forceAll = false) {
+    if (!this.onAsrChunk || !this.asrStreamId || this.asrFailed) return;
+    if (this.pendingSamples === 0 || (!forceAll && this.pendingSamples < 2880)) return;
+    const chunks = this.pendingPcm;
+    this.pendingPcm = [];
+    this.pendingSamples = 0;
+    const b64 = int16ChunksToBase64(chunks);
+    if (!b64) return;
+    const streamId = this.asrStreamId;
+    const seq = this.asrSeq++;
+    this.asrChain = this.asrChain
+      .then(async () => {
+        if (this.asrFailed) return;
+        const res = await this.onAsrChunk(streamId, seq, b64);
+        if (res && res.partial && this.asrStreamId === streamId) {
+          this.onPartialTranscript(res.partial);
+        }
+      })
+      .catch(() => {
+        if (this.asrStreamId === streamId) this.asrFailed = true;
+      });
+  }
+
+  _abortLiveAsrStream() {
+    const sid = this.asrStreamId;
+    this.asrStreamId = null;
+    this.asrSeq = 0;
+    this.asrFailed = false;
+    this.pendingPcm = [];
+    this.pendingSamples = 0;
+    if (sid) {
+      try { this.onAsrCancel(sid); } catch {}
+    }
+  }
+
   _beginSegmentRecorder(immediateSpeech = false) {
     if (!this.active || !this.stream) return;
     if (this.recorder && this.recorder.state === "recording") return;
-    this.chunks = [];
+    this.stoppingUtterance = false;
+    this._abortLiveAsrStream();
+    const recChunks = [];
+    this.chunks = recChunks;
     this.speechStartedAt = immediateSpeech ? Date.now() : 0;
     this.lastVoiceAt = immediateSpeech ? Date.now() : 0;
     this.recorderStartedAt = Date.now();
     this.discardOnStop = false;
+    if (immediateSpeech) {
+      this._ensureLiveAsrStream();
+      this._flushAsrPcm(true);
+    }
 
     const rec = new MediaRecorder(this.stream, { mimeType: this.mediaType });
     this.recorder = rec;
     rec.ondataavailable = ev => {
-      if (ev.data && ev.data.size > 0) this.chunks.push(ev.data);
+      if (ev.data && ev.data.size > 0) recChunks.push(ev.data);
     };
     rec.onstop = async () => {
-      if (this.discardOnStop || !this.active) return;
-      const hadSpeech = this.speechStartedAt > 0 && (this.lastVoiceAt - this.speechStartedAt >= 140 || !this.handsFree);
-      if (!hadSpeech || !this.chunks.length) {
+      this.stoppingUtterance = false;
+      if (this.discardOnStop || !this.active) {
+        this._abortLiveAsrStream();
+        return;
+      }
+      const speechStarted = this.speechStartedAt;
+      const lastVoice = this.lastVoiceAt;
+      const hadSpeech = speechStarted > 0 && (lastVoice - speechStarted >= 140 || !this.handsFree);
+      if (!hadSpeech || !recChunks.length) {
+        this._abortLiveAsrStream();
         if (this.handsFree && this.active && !this.processingTurn) this._beginSegmentRecorder(false);
         return;
       }
       try {
-        const blob = new Blob(this.chunks, { type: this.mediaType });
+        this._flushAsrPcm(true);
+        const committedStreamId = !this.asrFailed ? this.asrStreamId : null;
+        const pendingChain = this.asrChain;
+        this.asrStreamId = null;
+        this.asrFailed = false;
+        this.pendingPcm = [];
+        this.pendingSamples = 0;
+
+        const blob = new Blob(recChunks, { type: this.mediaType });
         const bytes = new Uint8Array(await blob.arrayBuffer());
         if (bytes.length < 400) {
-          if (this.handsFree && this.active) this._beginSegmentRecorder(false);
+          if (committedStreamId) {
+            try { this.onAsrCancel(committedStreamId); } catch {}
+          }
+          if (this.handsFree && this.active && !this.processingTurn) this._beginSegmentRecorder(false);
           return;
         }
+        this.processingTurn = true;
         let bin = "";
         for (let i = 0; i < bytes.length; i += 8192) {
           bin += String.fromCharCode(...bytes.subarray(i, i + 8192));
         }
-        const vadMs = Date.now() - (this.lastVoiceAt || Date.now());
+        if (committedStreamId) {
+          await Promise.race([pendingChain, new Promise(r => setTimeout(r, 1200))]);
+        }
+        const vadMs = Date.now() - (lastVoice || Date.now());
         if (!this.handsFree) {
           this.stop();
         }
-        await this.onUtterance(btoa(bin), this.mediaType, vadMs);
+        await this.onUtterance(btoa(bin), this.mediaType, vadMs, committedStreamId);
       } catch (err) {
+        this.processingTurn = false;
         this.onError(err);
       }
     };
@@ -376,9 +594,11 @@ class VoiceController {
     if (!this.recorder || this.recorder.state !== "recording") return;
     if (!this.speechStartedAt) this.speechStartedAt = Date.now() - 300;
     if (!this.lastVoiceAt) this.lastVoiceAt = Date.now();
+    this._flushAsrPcm(true);
+    this.stoppingUtterance = true;
     const old = this.recorder;
     this.recorder = null;
-    try { old.stop(); } catch {}
+    try { old.stop(); } catch { this.stoppingUtterance = false; }
   }
 
   setProcessing(flag) {
@@ -390,13 +610,21 @@ class VoiceController {
 
   stop() {
     this.active = false;
+    this.stoppingUtterance = false;
     this.discardOnStop = true;
+    this._abortLiveAsrStream();
+    this.preRollPcm = [];
+    this.preRollSamples = 0;
     clearInterval(this.meterTimer);
     this.meterTimer = null;
     if (this.recorder && this.recorder.state === "recording") {
       try { this.recorder.stop(); } catch {}
     }
     this.recorder = null;
+    try { this.pcmNode?.disconnect(); } catch {}
+    try { this.muteGain?.disconnect(); } catch {}
+    this.pcmNode = null;
+    this.muteGain = null;
     this.stream?.getTracks().forEach(t => t.stop());
     this.stream = null;
     this.audioCtx?.close().catch(() => {});
@@ -407,5 +635,5 @@ class VoiceController {
 }
 
 if (typeof module !== "undefined") {
-  module.exports = { readNdjsonStream, PcmStreamPlayer, VoiceController };
+  module.exports = { readNdjsonStream, PcmStreamPlayer, VoiceController, downsampleTo24kInt16, int16ChunksToBase64 };
 }

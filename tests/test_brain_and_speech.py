@@ -13,7 +13,9 @@ from sparky import brain, connections, speech
 class BrainAndSpeechTests(unittest.TestCase):
     def setUp(self):
         connections.speech_pool.clear()
+        connections.asr_pool.clear()
         self.addCleanup(connections.speech_pool.clear)
+        self.addCleanup(connections.asr_pool.clear)
 
     def test_two_part_output_strips_parenthetical_pinyin_and_parses_meta(self):
         raw = (
@@ -199,16 +201,23 @@ class BrainAndSpeechTests(unittest.TestCase):
             ws.recv.return_value = json.dumps({"type": "session.updated"})
             return ws
 
+        def make_asr_ws(*args, **kwargs):
+            return MagicMock()
+
         speech._last_http_warm.clear()
         with patch("sparky.speech._open_realtime_tts", side_effect=make_ws), patch(
-            "sparky.speech.connections.urlopen", return_value=io.BytesIO(b"")
-        ):
+            "sparky.speech._open_realtime_asr", side_effect=make_asr_ws
+        ), patch("sparky.speech.connections.urlopen", return_value=io.BytesIO(b"")):
             speech.warm("warm-key")
             deadline = time.monotonic() + 2.0
             pool_key = ("warm-key", speech.TTS_MODEL, speech.DEFAULT_VOICE)
-            while time.monotonic() < deadline and connections.speech_pool.available(pool_key) < 2:
+            asr_key = ("warm-key", "asr_transcription")
+            while time.monotonic() < deadline and (
+                connections.speech_pool.available(pool_key) < 2 or connections.asr_pool.available(asr_key) < 1
+            ):
                 time.sleep(0.02)
             self.assertEqual(connections.speech_pool.available(pool_key), 2)
+            self.assertEqual(connections.asr_pool.available(asr_key), 1)
 
             # Consume one connection and immediately call warm() within 1s (<25s!) -> must replenish back to 2!
             taken = connections.speech_pool.take(pool_key)
@@ -219,6 +228,122 @@ class BrainAndSpeechTests(unittest.TestCase):
             while time.monotonic() < deadline and connections.speech_pool.available(pool_key) < 2:
                 time.sleep(0.02)
             self.assertEqual(connections.speech_pool.available(pool_key), 2)
+
+    def test_live_asr_harvest_fast_path_and_pool_reuse(self):
+        import socket
+        import time
+
+        sent_msgs: list[dict] = []
+        recv_queue = [
+            json.dumps({"type": "session.updated"}),
+            json.dumps({"type": "conversation.item.input_audio_transcription.delta", "delta": "我喜欢"}),
+            json.dumps({"type": "conversation.item.input_audio_transcription.delta", "delta": "恐龙。"}),
+        ]
+
+        class FakeLiveWs:
+            def settimeout(self, t):
+                pass
+
+            def send(self, raw):
+                obj = json.loads(raw)
+                sent_msgs.append(obj)
+                if obj.get("type") == "input_audio_buffer.clear":
+                    recv_queue.append(json.dumps({"type": "input_audio_buffer.cleared"}))
+
+            def recv(self):
+                if recv_queue:
+                    return recv_queue.pop(0)
+                time.sleep(0.01)
+                raise socket.timeout("timed out")
+
+            def close(self):
+                pass
+
+        pcm_b64 = base64.b64encode(b"\x10\x00" * 3000).decode("ascii")
+        with patch("sparky.speech._open_realtime_asr", return_value=FakeLiveWs()):
+            speech.append_asr_stream_chunk(
+                "live-key",
+                "stream-harvest-1",
+                pcm_b64,
+                hotwords=["恐龙", "狗狗"],
+                core_mode="audio_immersion",
+            )
+            deadline = time.monotonic() + 1.5
+            partial = ""
+            while time.monotonic() < deadline:
+                partial = speech.append_asr_stream_chunk("live-key", "stream-harvest-1", base64.b64encode(b"").decode("ascii"))
+                if partial == "我喜欢恐龙。":
+                    break
+                time.sleep(0.02)
+            self.assertEqual(partial, "我喜欢恐龙。")
+
+            # Wait briefly so quiet_sec >= 0.16s, simulating VAD silence window
+            time.sleep(0.17)
+            txt, meta = speech.finish_asr_stream("stream-harvest-1", vad_ms=820.0)
+
+        self.assertEqual(txt, "我喜欢恐龙。")
+        self.assertEqual(meta["asr_mode"], "live_stream_harvest")
+        self.assertLess(meta["asr_post_vad_ms"], 80.0)
+
+        # Verify Core B locked language to 'zh' and did NOT need input_audio_buffer.commit
+        update_msg = next(m for m in sent_msgs if m["type"] == "session.update")
+        tx_cfg = update_msg["session"]["audio"]["input"]["transcription"]
+        self.assertEqual(tx_cfg["model"], speech.LIVE_ASR_MODEL)
+        self.assertEqual(tx_cfg["language"], "zh")
+        self.assertIn("恐龙", tx_cfg["prompt"])
+        self.assertFalse(any(m["type"] == "input_audio_buffer.commit" for m in sent_msgs))
+        # Wait briefly for background clear_and_park to send clear and return socket to asr_pool
+        deadline = time.monotonic() + 1.0
+        while time.monotonic() < deadline and connections.asr_pool.available(("live-key", "asr_transcription")) < 1:
+            time.sleep(0.01)
+        self.assertEqual(connections.asr_pool.available(("live-key", "asr_transcription")), 1)
+        self.assertTrue(any(m["type"] == "input_audio_buffer.clear" for m in sent_msgs))
+
+    def test_live_asr_commit_fallback_for_instant_ptt(self):
+        import socket
+        import time
+
+        sent_msgs: list[dict] = []
+        recv_queue = [json.dumps({"type": "session.updated"})]
+
+        class FakeCommitWs:
+            def settimeout(self, t):
+                pass
+
+            def send(self, raw):
+                obj = json.loads(raw)
+                sent_msgs.append(obj)
+                if obj.get("type") == "input_audio_buffer.commit":
+                    recv_queue.append(
+                        json.dumps(
+                            {
+                                "type": "conversation.item.input_audio_transcription.completed",
+                                "transcript": "Hello Sparky!",
+                            }
+                        )
+                    )
+
+            def recv(self):
+                if recv_queue:
+                    return recv_queue.pop(0)
+                time.sleep(0.01)
+                raise socket.timeout("timed out")
+
+            def close(self):
+                pass
+
+        pcm_b64 = base64.b64encode(b"\x08\x00" * 3000).decode("ascii")
+        with patch("sparky.speech._open_realtime_asr", return_value=FakeCommitWs()):
+            speech.append_asr_stream_chunk("ptt-key", "stream-ptt-1", pcm_b64)
+            txt, meta = speech.finish_asr_stream("stream-ptt-1", vad_ms=20.0)
+
+        self.assertEqual(txt, "Hello Sparky!")
+        self.assertEqual(meta["asr_mode"], "live_stream_commit")
+        self.assertTrue(any(m["type"] == "input_audio_buffer.commit" for m in sent_msgs))
+        deadline = time.monotonic() + 1.0
+        while time.monotonic() < deadline and connections.asr_pool.available(("ptt-key", "asr_transcription")) < 1:
+            time.sleep(0.01)
+        self.assertEqual(connections.asr_pool.available(("ptt-key", "asr_transcription")), 1)
 
 
 if __name__ == "__main__":

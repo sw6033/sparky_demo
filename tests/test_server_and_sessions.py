@@ -217,6 +217,68 @@ class ServerAndSessionTests(unittest.TestCase):
         self.assertIn("server_first_sfx_ms", timing)
         self.assertIn("server_first_voice_ms", timing)
 
+    def test_live_asr_chunk_endpoint_and_batch_fallback(self):
+        boot = self._get("/api/bootstrap")
+        pid = boot["state"]["profile"]["id"]
+
+        # 1. Stream chunks via /api/asr/chunk, then finish in /api/turn via asr_stream
+        with patch("server.speech.append_asr_stream_chunk", return_value="我喜欢恐") as mock_append, patch(
+            "server.speech.finish_asr_stream",
+            return_value=("My name is Leo and I love dinosaurs!", {"asr_mode": "live_stream_harvest", "asr_post_vad_ms": 1.4}),
+        ) as mock_finish:
+            c0 = self._post_json(
+                "/api/asr/chunk",
+                {"profile": pid, "stream": "s-live-1", "seq": 0, "pcm": base64.b64encode(b"\x01\x00" * 400).decode("ascii")},
+            )
+            self.assertTrue(c0["ok"])
+            self.assertEqual(c0["partial"], "我喜欢恐")
+            self.assertTrue(mock_append.called)
+
+            events = self._post_ndjson(
+                "/api/turn",
+                {
+                    "profile": pid,
+                    "turn": "turn-live-asr-1",
+                    "asr_stream": "s-live-1",
+                    "vad_ms": 815,
+                    "audio": base64.b64encode(b"backup-webm").decode("ascii"),
+                    "media": "audio/webm",
+                    "want_audio": False,
+                },
+            )
+            mock_finish.assert_called_once_with("s-live-1", vad_ms=815.0)
+
+        tx_ev = next(e for e in events if e["type"] == "transcript")
+        self.assertEqual(tx_ev["asr_mode"], "live_stream_harvest")
+        self.assertIn("Leo", tx_ev["text"])
+
+        # 2. If live stream fails/expires, /api/turn seamlessly falls back to batch transcribe using backup audio!
+        from sparky.speech import SpeechError
+
+        with patch("server.speech.finish_asr_stream", side_effect=SpeechError("stream lost")), patch(
+            "server.speech.transcribe", return_value="你好!"
+        ) as mock_batch:
+            fb_events = self._post_ndjson(
+                "/api/turn",
+                {
+                    "profile": pid,
+                    "turn": "turn-live-asr-fallback",
+                    "asr_stream": "s-expired",
+                    "audio": base64.b64encode(b"backup-webm").decode("ascii"),
+                    "media": "audio/webm",
+                    "want_audio": False,
+                },
+            )
+            self.assertTrue(mock_batch.called)
+
+        fb_tx = next(e for e in fb_events if e["type"] == "transcript")
+        self.assertEqual(fb_tx["asr_mode"], "batch_fallback")
+        self.assertEqual(fb_tx["text"], "你好!")
+
+        # 3. Cancel endpoint cleans up stream gracefully
+        cancel_res = self._post_json("/api/asr/cancel", {"stream": "s-unused"})
+        self.assertTrue(cancel_res["ok"])
+
 
 if __name__ == "__main__":
     unittest.main()

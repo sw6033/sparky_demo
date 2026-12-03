@@ -92,10 +92,11 @@ class SparkyHandler(BaseHTTPRequestHandler):
                     store.record_delivery(pid, rec["reply"], rec["status"], seg if type(seg) is int else None)
 
         store.ensure_not_cancelled(pid, turn_id)
+        asr_stream_id = _str(body, "asr_stream", 100) if body.get("asr_stream") else ""
         has_audio = "audio" in body and body["audio"]
-        if has_audio:
-            encoded_audio = _str(body, "audio", 6 * 1024 * 1024)
-            media = _str(body, "media", 100)
+        if asr_stream_id or has_audio:
+            encoded_audio = _str(body, "audio", 6 * 1024 * 1024) if has_audio else ""
+            media = _str(body, "media", 100) if has_audio else ""
             user_text = ""
             source = "voice"
         elif signal in {"babble", "silence_timeout"}:
@@ -115,22 +116,38 @@ class SparkyHandler(BaseHTTPRequestHandler):
         timing: dict[str, float] = {}
 
         try:
-            if has_audio:
+            if asr_stream_id or has_audio:
                 if not speech_key:
                     raise speech.SpeechError("服务端未配置 OpenAI 密钥，无法进行语音识别。")
                 emit({"type": "stage", "stage": "asr"})
-                pre_ctx = store.prepare_turn_context(pid, turn_id, "", signal=signal)
                 t0 = time.monotonic()
-                user_text = speech.transcribe(
-                    speech_key,
-                    encoded_audio,
-                    media,
-                    hotwords=pre_ctx.get("hotwords"),
-                    core_mode=core_mode,
-                )
-                timing["asr_ms"] = diagnostics.elapsed(t0)
+                used_live_stream = False
+                if asr_stream_id:
+                    raw_vad_ms = body.get("vad_ms")
+                    client_vad_ms = float(raw_vad_ms) if isinstance(raw_vad_ms, (int, float)) and 0 <= raw_vad_ms <= 60000 else 0.0
+                    try:
+                        user_text, live_asr_meta = speech.finish_asr_stream(asr_stream_id, vad_ms=client_vad_ms)
+                        timing["asr_ms"] = diagnostics.elapsed(t0)
+                        timing["asr_post_vad_ms"] = live_asr_meta.get("asr_post_vad_ms", timing["asr_ms"])
+                        asr_mode = live_asr_meta.get("asr_mode", "live_stream")
+                        used_live_stream = True
+                    except speech.SpeechError:
+                        if not has_audio:
+                            raise
+                if not used_live_stream:
+                    pre_ctx = store.prepare_turn_context(pid, turn_id, "", signal=signal)
+                    t0 = time.monotonic()
+                    user_text = speech.transcribe(
+                        speech_key,
+                        encoded_audio,
+                        media,
+                        hotwords=pre_ctx.get("hotwords"),
+                        core_mode=core_mode,
+                    )
+                    timing["asr_ms"] = diagnostics.elapsed(t0)
+                    asr_mode = "batch_fallback" if asr_stream_id else "batch"
                 store.ensure_not_cancelled(pid, turn_id)
-                emit({"type": "transcript", "text": user_text, "asr_ms": timing["asr_ms"]})
+                emit({"type": "transcript", "text": user_text, "asr_ms": timing["asr_ms"], "asr_mode": asr_mode})
                 if core_mode == cores.CORE_IMMERSION and cores.should_promote_asr_to_babble(user_text):
                     signal = "babble"
                     source = "babble"
@@ -449,7 +466,7 @@ class SparkyHandler(BaseHTTPRequestHandler):
             raise Missing("路径不存在。")
 
         length = int(self.headers.get("Content-Length", "0"))
-        max_len = 7 * 1024 * 1024 if path == "/api/turn" else 65536
+        max_len = 7 * 1024 * 1024 if path == "/api/turn" else (1024 * 1024 if path == "/api/asr/chunk" else 65536)
         if length <= 0 or length > max_len:
             raise ValueError("请求体长度无效。")
         body = json.loads(self.rfile.read(length))
@@ -460,6 +477,28 @@ class SparkyHandler(BaseHTTPRequestHandler):
             if self.server.speech_key:
                 speech.warm(self.server.speech_key)
             return self.respond_json(200, {"ok": True, "voice_enabled": bool(self.server.speech_key)})
+        if path == "/api/asr/chunk":
+            if not self.server.speech_key:
+                return self.respond_json(503, {"error": "未配置语音识别密钥。"})
+            pid = _str(body, "profile", 64)
+            stream_id = _str(body, "stream", 100)
+            pcm_b64 = _str(body, "pcm", 700000)
+            core_mode = store.profile_core_mode(pid)
+            hotwords = None
+            if body.get("seq", 0) == 0:
+                pre_ctx = store.prepare_turn_context(pid, stream_id, "")
+                hotwords = pre_ctx.get("hotwords")
+            partial = speech.append_asr_stream_chunk(
+                self.server.speech_key,
+                stream_id,
+                pcm_b64,
+                hotwords=hotwords,
+                core_mode=core_mode,
+            )
+            return self.respond_json(200, {"ok": True, "partial": partial})
+        if path == "/api/asr/cancel":
+            speech.cancel_asr_stream(_str(body, "stream", 100))
+            return self.respond_json(200, {"ok": True})
         if path == "/api/turn":
             return self._stream_turn(body)
         if path == "/api/speech":

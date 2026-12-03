@@ -339,8 +339,14 @@ function renderInspector() {
     const det = document.createElement("details");
     const sum = document.createElement("summary");
     const t = tr.timing || {};
-    const firstAudio = t.client_first_audio_ms ?? t.server_first_pcm_ms ?? "—";
-    sum.textContent = `S${tr.session_num}#${tr.turn_index} · ${tr.move} · 大脑 ${t.brain_ms ?? "—"}ms · 首音 ${firstAudio}ms`;
+    const firstVoice = t.client_first_voice_ms ?? t.server_first_voice_ms ?? "—";
+    const firstSfx = t.client_first_sfx_ms ?? t.server_first_sfx_ms;
+    const silenceToVoice = t.user_silence_to_voice_ms;
+    const parts = [`S${tr.session_num}#${tr.turn_index}`, tr.move, `大脑 ${t.brain_ms ?? "—"}ms`];
+    if (firstSfx != null) parts.push(`首音效 ${firstSfx}ms`);
+    parts.push(`首人声 ${firstVoice}ms`);
+    if (silenceToVoice != null) parts.push(`停口→人声 ${silenceToVoice}ms`);
+    sum.textContent = parts.join(" · ");
     const pre = document.createElement("pre");
     pre.textContent = JSON.stringify(
       {
@@ -414,8 +420,18 @@ const player = new PcmStreamPlayer({
   },
 });
 
+let lastWarmAt = 0;
+function triggerWarmup(force = false) {
+  if (!appData.capabilities?.voice_enabled) return;
+  const now = Date.now();
+  if (!force && now - lastWarmAt < 6000) return;
+  lastWarmAt = now;
+  fetch("/api/warm", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }).catch(() => {});
+}
+
 const voice = new VoiceController({
   player,
+  onSpeechStart: () => triggerWarmup(false),
   onUtterance: async (audioB64, media, vadMs) => {
     consecutiveAutoSilenceTurns = 0;
     await sendTurn({ audio: audioB64, media, vadMs }, true, "speech");
@@ -506,9 +522,20 @@ async function sendTurn(input, isAudioPayload = false, signal = "speech") {
 
   const startedAt = performance.now();
   let firstAudioRecorded = false;
+  let firstSfxRecorded = false;
+  let firstVoiceRecorded = false;
+  let metricsFlushed = false;
+  const vadMs = isAudioPayload && input.vadMs != null ? Math.round(input.vadMs) : null;
+  const turnMetrics = vadMs != null ? { vad_endpoint_ms: vadMs } : {};
   let streamingSentences = [];
   let liveSfxIds = [];
   const receipts = pendingReceipts.splice(0, pendingReceipts.length);
+
+  function flushTurnMetrics() {
+    if (metricsFlushed || Object.keys(turnMetrics).length === 0) return;
+    metricsFlushed = true;
+    apiJson("/api/metrics", { profile: pid, turn: turnId, metrics: turnMetrics }).catch(() => {});
+  }
 
   const payload = {
     profile: pid,
@@ -568,19 +595,24 @@ async function sendTurn(input, isAudioPayload = false, signal = "speech") {
           if (ev.text) streamingSentences.push(ev.text);
           if (streamingSentences.length) renderHighlightedBubble(streamingSentences.join(" "));
         } else if (ev.type === "audio_pcm") {
+          const arrivalMs = Math.round(performance.now() - startedAt);
+          const audioKind = ev.audio_kind === "sfx" ? "sfx" : "voice";
+          const playDelayMs = player.enqueuePcmBase64(ev.pcm, ev.rate || 24000, ev.segment ?? 0) || 0;
           if (!firstAudioRecorded) {
             firstAudioRecorded = true;
-            const firstAudioMs = Math.round(performance.now() - startedAt);
-            apiJson("/api/metrics", {
-              profile: pid,
-              turn: turnId,
-              metrics: {
-                client_first_audio_ms: firstAudioMs,
-                ...(isAudioPayload && input.vadMs ? { vad_endpoint_ms: input.vadMs } : {}),
-              },
-            }).catch(() => {});
+            turnMetrics.client_first_audio_ms = arrivalMs;
           }
-          player.enqueuePcmBase64(ev.pcm, ev.rate || 24000, ev.segment ?? 0);
+          if (audioKind === "sfx" && !firstSfxRecorded) {
+            firstSfxRecorded = true;
+            turnMetrics.client_first_sfx_ms = arrivalMs;
+          } else if (audioKind === "voice" && !firstVoiceRecorded) {
+            firstVoiceRecorded = true;
+            turnMetrics.client_first_voice_ms = arrivalMs;
+            turnMetrics.submit_to_voice_play_ms = arrivalMs + playDelayMs;
+            if (vadMs != null) {
+              turnMetrics.user_silence_to_voice_ms = vadMs + arrivalMs + playDelayMs;
+            }
+          }
           status("");
         } else if (ev.type === "segment_done") {
           player.markSegmentStreamDone(ev.segment ?? 0);
@@ -596,6 +628,9 @@ async function sendTurn(input, isAudioPayload = false, signal = "speech") {
           }
           renderCompanionScreen();
           renderInspector();
+        } else if (ev.type === "complete") {
+          turnMetrics.client_stream_complete_ms = Math.round(performance.now() - startedAt);
+          flushTurnMetrics();
         } else if (ev.type === "tts_warning") {
           status(`文字已更新（语音提示：${ev.error}）`);
         }
@@ -604,6 +639,7 @@ async function sendTurn(input, isAudioPayload = false, signal = "speech") {
     );
 
     if (activeTurnId === turnId) {
+      flushTurnMetrics();
       activeTurnId = null;
       activeAbort = null;
       if (!player.speaking) {
@@ -711,6 +747,7 @@ $("micBtn").onclick = async () => {
     return;
   }
   try {
+    triggerWarmup(true);
     await voice.start();
     status(voice.handsFree ? "正在连续监听（说完停顿即自动发送，Sparky 说话时你可直接插话）" : "正在录音，说完再点一次发送。");
   } catch (err) {
@@ -759,6 +796,7 @@ $("closeInspector").onclick = () => $("layout").classList.add("inspector-closed"
 
 $("profileSelect").onchange = async () => {
   cancelInFlightTurn();
+  triggerWarmup(false);
   const pid = $("profileSelect").value;
   localStorage.setItem("sparky.v2.profile", pid);
   const res = await apiJson(`/api/state/${pid}`);

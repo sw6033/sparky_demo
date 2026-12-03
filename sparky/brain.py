@@ -21,6 +21,42 @@ SUMMARY_PROMPT = (PROMPT_DIR / "session_summary.md").read_text(encoding="utf-8")
 DREAM_PROMPT = (PROMPT_DIR / "dream_consolidate.md").read_text(encoding="utf-8").strip()
 
 META_DELIMITER = "---META---"
+LEADING_SFX_RE = re.compile(r"^\s*((?:\[SFX:[a-zA-Z0-9_-]+\]\s*)+)")
+
+
+def _strip_streaming_tail_hazard(raw_text: str) -> str:
+    """Trim only an incomplete trailing ---META--- prefix or unclosed [SFX:... tag."""
+    text = raw_text
+    # Trim any partial prefix of ---META--- (or \n---META---) at the very end of the stream
+    for candidate in ("\n" + META_DELIMITER, META_DELIMITER):
+        for k in range(len(candidate) - 1, 0, -1):
+            if text.endswith(candidate[:k]):
+                text = text[:-k]
+                break
+    open_sfx = text.rfind("[SFX:")
+    if open_sfx != -1 and text.rfind("]") < open_sfx:
+        text = text[:open_sfx]
+    return text
+
+
+def _confirmed_sentence_prefix(text: str) -> str:
+    """Return prefix ending at the last confirmed sentence boundary outside quotes."""
+    in_quote = False
+    last_end = 0
+    for idx, ch in enumerate(text):
+        if ch in '"“”「」『』':
+            in_quote = not in_quote
+        if in_quote:
+            continue
+        if ch in "。！？":
+            last_end = idx + 1
+        elif ch in ".!?":
+            if ch == "." and idx > 0 and idx + 1 < len(text) and text[idx - 1].isdigit() and text[idx + 1].isdigit():
+                continue
+            # Require at least one trailing whitespace/newline so '3.' before '14' never splits prematurely
+            if idx + 1 < len(text) and text[idx + 1].isspace():
+                last_end = idx + 1
+    return text[:last_end]
 DEFAULT_MODEL = "gpt-4.1"
 DEFAULT_URL = "https://api.openai.com/v1/chat/completions"
 
@@ -153,6 +189,7 @@ def stream_turn(user_text: str, turn_ctx: dict) -> Iterator[tuple]:
     req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), headers=headers, method="POST")
     raw_accum = ""
     emitted_count = 0
+    emitted_early_sfx = 0
     ttft_ms: float | None = None
     first_sentence_ms: float | None = None
 
@@ -182,7 +219,17 @@ def stream_turn(user_text: str, turn_ctx: dict) -> Iterator[tuple]:
                     ttft_ms = diagnostics.elapsed(started)
                 raw_accum += delta
 
-                # Stream out complete sentences from spoken section while holding lookahead for ---META---
+                # 1. Flush leading [SFX:...] tags at the start of the reply immediately at TTFT (0ms sentence wait!)
+                if emitted_count == 0:
+                    pre_meta = raw_accum.split(META_DELIMITER, 1)[0]
+                    m_lead = LEADING_SFX_RE.match(pre_meta)
+                    if m_lead:
+                        _, lead_tags = sfx.extract_sfx_tags(m_lead.group(1))
+                        while emitted_early_sfx < len(lead_tags):
+                            yield ("early_sfx", lead_tags[emitted_early_sfx])
+                            emitted_early_sfx += 1
+
+                # 2. Stream out complete sentences immediately once terminal punctuation arrives
                 if META_DELIMITER in raw_accum:
                     spoken_so_far = raw_accum.split(META_DELIMITER, 1)[0]
                     sents = segments.split_sentences(_clean_spoken(spoken_so_far, keep_sfx=True))
@@ -191,17 +238,21 @@ def stream_turn(user_text: str, turn_ctx: dict) -> Iterator[tuple]:
                             first_sentence_ms = diagnostics.elapsed(started)
                         yield ("sentence", sents[emitted_count])
                         emitted_count += 1
-                elif len(raw_accum) > 16:
-                    safe_spoken = raw_accum[:-12]
-                    if safe_spoken.rfind("[SFX:") > safe_spoken.rfind("]"):
-                        safe_spoken = safe_spoken[: safe_spoken.rfind("[SFX:")]
-                    sents = segments.split_sentences(_clean_spoken(safe_spoken, keep_sfx=True))
-                    # Emit all but the last partial sentence!
-                    while emitted_count + 1 < len(sents):
-                        if first_sentence_ms is None:
-                            first_sentence_ms = diagnostics.elapsed(started)
-                        yield ("sentence", sents[emitted_count])
-                        emitted_count += 1
+                else:
+                    safe_spoken = _strip_streaming_tail_hazard(raw_accum)
+                    confirmed = _confirmed_sentence_prefix(safe_spoken)
+                    if confirmed:
+                        sents = segments.split_sentences(_clean_spoken(confirmed, keep_sfx=True))
+                        for idx in range(emitted_count, len(sents)):
+                            cand = sents[idx]
+                            cand_clean, _ = sfx.extract_sfx_tags(cand)
+                            # If this is segment 0 and still <= 6 weight, wait to merge with next clause; otherwise flush now!
+                            if idx == 0 and (not cand_clean or segments.weighted_len(cand_clean) <= 6) and idx == len(sents) - 1:
+                                break
+                            if first_sentence_ms is None:
+                                first_sentence_ms = diagnostics.elapsed(started)
+                            yield ("sentence", cand)
+                            emitted_count += 1
 
         spoken_reply, meta = parse_two_part_output(raw_accum)
         if not spoken_reply and not meta.get("sfx_played"):

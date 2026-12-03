@@ -10,6 +10,7 @@ import re
 import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -148,42 +149,38 @@ class SparkyHandler(BaseHTTPRequestHandler):
 
             emit({"type": "stage", "stage": "thinking", "focus": ctx["focus"]})
 
-            # Overlap sentence-by-sentence SFX + TTS synthesis in a worker thread while Brain SSE finishes!
-            tts_queue: queue.Queue[tuple[int, str] | None] = queue.Queue()
+            # Parallel 2-worker segment synthesis + ordered NDJSON audio emitter while Brain SSE streams!
+            ordered_seg_queues: queue.Queue[tuple[int, queue.Queue] | None] = queue.Queue()
             cancelled_flag = threading.Event()
             tts_worker_error: list[str] = []
+            early_sfx_emitted: list[str] = []
+            tts_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="sparky-tts") if want_audio_worker else None
 
-            def _tts_worker() -> None:
-                first_pcm_logged = False
-                while not cancelled_flag.is_set():
-                    item = tts_queue.get()
-                    if item is None:
-                        return
-                    seg_idx, seg_text = item
-                    seg_t0 = time.monotonic()
-                    try:
+            def _synthesize_segment(seg_idx: int, seg_text: str, seg_q: queue.Queue, skip_sfx: list[str]) -> None:
+                seg_t0 = time.monotonic()
+                remaining_skip = list(skip_sfx)
+                logged_seg_first = False
+                try:
+                    store.ensure_not_cancelled(pid, turn_id)
+                    atoms = sfx.split_audio_atoms(seg_text)
+                    for atom_kind, atom_val in atoms:
+                        if cancelled_flag.is_set():
+                            seg_q.put(("cancelled", None))
+                            return
                         store.ensure_not_cancelled(pid, turn_id)
-                        atoms = sfx.split_audio_atoms(seg_text)
-                        for atom_kind, atom_val in atoms:
-                            if cancelled_flag.is_set():
-                                return
-                            store.ensure_not_cancelled(pid, turn_id)
-                            if atom_kind == "sfx":
-                                pcm_bytes = sfx.pcm_for_sfx(atom_val)
-                                if pcm_bytes:
-                                    if not first_pcm_logged:
-                                        first_pcm_logged = True
-                                        timing["server_first_pcm_ms"] = diagnostics.elapsed(turn_started)
-                                    emit({"type": "sfx", "segment": seg_idx, "sfx": atom_val})
-                                    emit(
-                                        {
-                                            "type": "audio_pcm",
-                                            "segment": seg_idx,
-                                            "rate": sfx.PCM_RATE,
-                                            "pcm": base64.b64encode(pcm_bytes).decode("ascii"),
-                                        }
-                                    )
-                            elif atom_kind == "speech" and want_tts:
+                        if atom_kind == "sfx":
+                            if remaining_skip and remaining_skip[0] == atom_val:
+                                remaining_skip.pop(0)
+                                continue
+                            remaining_skip.clear()
+                            pcm_bytes = sfx.pcm_for_sfx(atom_val)
+                            if pcm_bytes:
+                                seg_q.put(("sfx", atom_val))
+                                seg_q.put(("pcm", "sfx", sfx.PCM_RATE, pcm_bytes))
+                        elif atom_kind == "speech":
+                            remaining_skip.clear()
+                            if want_tts:
+                                call_t0 = time.monotonic()
                                 for pcm_chunk in speech.stream_tts_pcm(
                                     speech_key,
                                     atom_val,
@@ -191,30 +188,59 @@ class SparkyHandler(BaseHTTPRequestHandler):
                                     immersion_tier=ctx["focus"].get("immersion_tier", "sprout"),
                                 ):
                                     if cancelled_flag.is_set():
+                                        seg_q.put(("cancelled", None))
                                         return
                                     store.ensure_not_cancelled(pid, turn_id)
-                                    if not first_pcm_logged:
-                                        first_pcm_logged = True
-                                        timing["server_first_pcm_ms"] = diagnostics.elapsed(turn_started)
-                                    emit(
-                                        {
-                                            "type": "audio_pcm",
-                                            "segment": seg_idx,
-                                            "rate": speech.PCM_RATE,
-                                            "pcm": base64.b64encode(pcm_chunk).decode("ascii"),
-                                        }
-                                    )
-                        timing[f"tts_seg_{seg_idx}_ms"] = diagnostics.elapsed(seg_t0)
-                        emit({"type": "segment_done", "segment": seg_idx})
-                    except Conflict:
-                        cancelled_flag.set()
-                        return
-                    except speech.SpeechError as exc:
-                        tts_worker_error.append(str(exc))
-                        emit({"type": "tts_warning", "segment": seg_idx, "error": str(exc)})
-                        return
+                                    if not logged_seg_first:
+                                        logged_seg_first = True
+                                        timing[f"tts_seg_{seg_idx}_first_chunk_ms"] = diagnostics.elapsed(call_t0)
+                                    seg_q.put(("pcm", "voice", speech.PCM_RATE, pcm_chunk))
+                    timing[f"tts_seg_{seg_idx}_ms"] = diagnostics.elapsed(seg_t0)
+                    seg_q.put(("done", None))
+                except Conflict:
+                    cancelled_flag.set()
+                    seg_q.put(("cancelled", None))
+                except speech.SpeechError as exc:
+                    seg_q.put(("error", str(exc)))
 
-            worker = threading.Thread(target=_tts_worker, daemon=True) if want_audio_worker else None
+            def _emitter_worker() -> None:
+                while not cancelled_flag.is_set():
+                    seg_entry = ordered_seg_queues.get()
+                    if seg_entry is None:
+                        return
+                    seg_idx, seg_q = seg_entry
+                    while not cancelled_flag.is_set():
+                        ev_type, *ev_data = seg_q.get()
+                        if ev_type == "sfx":
+                            emit({"type": "sfx", "segment": seg_idx, "sfx": ev_data[0]})
+                        elif ev_type == "pcm":
+                            audio_kind, rate, pcm_bytes = ev_data
+                            now_ms = diagnostics.elapsed(turn_started)
+                            timing.setdefault("server_first_pcm_ms", now_ms)
+                            if audio_kind == "sfx":
+                                timing.setdefault("server_first_sfx_ms", now_ms)
+                            else:
+                                timing.setdefault("server_first_voice_ms", now_ms)
+                            emit(
+                                {
+                                    "type": "audio_pcm",
+                                    "segment": seg_idx,
+                                    "audio_kind": audio_kind,
+                                    "rate": rate,
+                                    "pcm": base64.b64encode(pcm_bytes).decode("ascii"),
+                                }
+                            )
+                        elif ev_type == "done":
+                            emit({"type": "segment_done", "segment": seg_idx})
+                            break
+                        elif ev_type == "error":
+                            tts_worker_error.append(ev_data[0])
+                            emit({"type": "tts_warning", "segment": seg_idx, "error": ev_data[0]})
+                            return
+                        elif ev_type == "cancelled":
+                            return
+
+            worker = threading.Thread(target=_emitter_worker, daemon=True) if want_audio_worker else None
             if worker:
                 worker.start()
 
@@ -226,7 +252,26 @@ class SparkyHandler(BaseHTTPRequestHandler):
             try:
                 for event_kind, *payload in brain.stream_turn(user_text, ctx):
                     store.ensure_not_cancelled(pid, turn_id)
-                    if event_kind == "sentence":
+                    if event_kind == "early_sfx":
+                        sfx_id = payload[0]
+                        if want_audio_worker:
+                            pcm_bytes = sfx.pcm_for_sfx(sfx_id)
+                            if pcm_bytes:
+                                now_ms = diagnostics.elapsed(turn_started)
+                                timing.setdefault("server_first_pcm_ms", now_ms)
+                                timing.setdefault("server_first_sfx_ms", now_ms)
+                                early_sfx_emitted.append(sfx_id)
+                                emit({"type": "sfx", "segment": 0, "sfx": sfx_id})
+                                emit(
+                                    {
+                                        "type": "audio_pcm",
+                                        "segment": 0,
+                                        "audio_kind": "sfx",
+                                        "rate": sfx.PCM_RATE,
+                                        "pcm": base64.b64encode(pcm_bytes).decode("ascii"),
+                                    }
+                                )
+                    elif event_kind == "sentence":
                         sent_text = payload[0]
                         clean_sent, sent_sfx = sfx.extract_sfx_tags(sent_text)
                         emit(
@@ -237,14 +282,19 @@ class SparkyHandler(BaseHTTPRequestHandler):
                                 **({"sfx": sent_sfx} if sent_sfx else {}),
                             }
                         )
-                        if worker:
-                            tts_queue.put((seg_counter, sent_text))
+                        if tts_pool and worker:
+                            seg_q: queue.Queue = queue.Queue()
+                            ordered_seg_queues.put((seg_counter, seg_q))
+                            skip_list = list(early_sfx_emitted) if seg_counter == 0 else []
+                            tts_pool.submit(_synthesize_segment, seg_counter, sent_text, seg_q, skip_list)
                         seg_counter += 1
                     elif event_kind == "done":
                         final_reply, final_meta, brain_stats = payload
             finally:
                 if worker:
-                    tts_queue.put(None)
+                    ordered_seg_queues.put(None)
+                if tts_pool:
+                    tts_pool.shutdown(wait=False)
 
             timing.update({k: v for k, v in brain_stats.items() if isinstance(v, (int, float))})
             committed_state = store.commit_turn(
@@ -306,6 +356,7 @@ class SparkyHandler(BaseHTTPRequestHandler):
                                 {
                                     "type": "audio_pcm",
                                     "segment": idx,
+                                    "audio_kind": "sfx",
                                     "rate": sfx.PCM_RATE,
                                     "pcm": base64.b64encode(pcm_bytes).decode("ascii"),
                                 }
@@ -321,6 +372,7 @@ class SparkyHandler(BaseHTTPRequestHandler):
                                 {
                                     "type": "audio_pcm",
                                     "segment": idx,
+                                    "audio_kind": "voice",
                                     "rate": speech.PCM_RATE,
                                     "pcm": base64.b64encode(pcm_chunk).decode("ascii"),
                                 }
@@ -375,6 +427,8 @@ class SparkyHandler(BaseHTTPRequestHandler):
                     },
                 )
             if m := re.fullmatch(r"/api/state/([a-f0-9]{32})", path):
+                if self.server.prewarm and self.server.speech_key:
+                    speech.warm(self.server.speech_key)
                 pid = m.group(1)
                 return self.respond_json(
                     200,
@@ -402,11 +456,17 @@ class SparkyHandler(BaseHTTPRequestHandler):
         if not isinstance(body, dict):
             raise ValueError("请求体必须是 JSON 对象。")
 
+        if path == "/api/warm":
+            if self.server.speech_key:
+                speech.warm(self.server.speech_key)
+            return self.respond_json(200, {"ok": True, "voice_enabled": bool(self.server.speech_key)})
         if path == "/api/turn":
             return self._stream_turn(body)
         if path == "/api/speech":
             return self._stream_greeting_speech(body)
         if path == "/api/profile":
+            if self.server.prewarm and self.server.speech_key:
+                speech.warm(self.server.speech_key)
             op = body.get("op", "create")
             if op == "delete":
                 store.delete_profile(_str(body, "profile", 64))

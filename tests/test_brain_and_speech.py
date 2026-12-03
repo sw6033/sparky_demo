@@ -141,6 +141,85 @@ class BrainAndSpeechTests(unittest.TestCase):
         # Verify pong (opcode 0xA -> 0x8A) was automatically sent back
         self.assertEqual(sock.sent[0], 0x8A)
 
+    def test_early_sfx_and_short_toddler_sentence_flush_without_12char_wait(self):
+        chunks_emitted_at: list[tuple[int, tuple]] = []
+        step_idx = 0
+        sse_steps = [
+            b'data: {"choices":[{"delta":{"content":"[SFX:dog_bark] "}}]}\n',
+            'data: {"choices":[{"delta":{"content":"哇，小狗！"}}]}\n'.encode("utf-8"),
+            'data: {"choices":[{"delta":{"content":"狗狗汪汪！\\n---META---\\n{\\"move\\":\\"expose_in_context\\"}"}}]}\n'.encode("utf-8"),
+            b"data: [DONE]\n",
+        ]
+
+        class StepResp:
+            def readline(self):
+                nonlocal step_idx
+                if step_idx >= len(sse_steps):
+                    return b""
+                line = sse_steps[step_idx]
+                step_idx += 1
+                return line
+
+            def read(self):
+                return b""
+
+            def close(self):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                pass
+
+        ctx = {
+            "memory": {"child_name": "团团", "confirmed_facts": [], "past_sessions": []},
+            "recent_turns": [],
+            "last_reply_delivery": {"delivery": "complete"},
+            "focus": {"core_mode": "audio_immersion", "rhythm_mode": "bridge_ready", "primary_targets": []},
+        }
+        with patch.dict(
+            os.environ,
+            {"SPARKY_MODEL_URL": "https://api.openai.com/v1/chat/completions", "SPARKY_MODEL": "gpt-4.1", "SPARKY_MODEL_KEY": "k"},
+        ), patch("sparky.connections.open_response", return_value=StepResp()):
+            for ev in brain.stream_turn("[安静倾听留白]", ctx):
+                chunks_emitted_at.append((step_idx, ev))
+
+        # 1. [SFX:dog_bark] flushed right at SSE step 1 before any words arrived!
+        self.assertEqual(chunks_emitted_at[0], (1, ("early_sfx", "dog_bark")))
+        # 2. First short toddler sentence flushed right at SSE step 2 without waiting for sentence 2 or ---META---!
+        self.assertEqual(chunks_emitted_at[1], (2, ("sentence", "[SFX:dog_bark] 哇，小狗！")))
+        self.assertEqual(chunks_emitted_at[2], (3, ("sentence", "狗狗汪汪！")))
+
+    def test_warm_replenishes_depleted_speech_pool_within_cooldown_window(self):
+        import time
+
+        def make_ws(*args, **kwargs):
+            ws = MagicMock()
+            ws.recv.return_value = json.dumps({"type": "session.updated"})
+            return ws
+
+        speech._last_http_warm.clear()
+        with patch("sparky.speech._open_realtime_tts", side_effect=make_ws), patch(
+            "sparky.speech.connections.urlopen", return_value=io.BytesIO(b"")
+        ):
+            speech.warm("warm-key")
+            deadline = time.monotonic() + 2.0
+            pool_key = ("warm-key", speech.TTS_MODEL, speech.DEFAULT_VOICE)
+            while time.monotonic() < deadline and connections.speech_pool.available(pool_key) < 2:
+                time.sleep(0.02)
+            self.assertEqual(connections.speech_pool.available(pool_key), 2)
+
+            # Consume one connection and immediately call warm() within 1s (<25s!) -> must replenish back to 2!
+            taken = connections.speech_pool.take(pool_key)
+            self.assertIsNotNone(taken)
+            self.assertEqual(connections.speech_pool.available(pool_key), 1)
+            speech.warm("warm-key")
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline and connections.speech_pool.available(pool_key) < 2:
+                time.sleep(0.02)
+            self.assertEqual(connections.speech_pool.available(pool_key), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

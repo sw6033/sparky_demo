@@ -163,6 +163,60 @@ class ServerAndSessionTests(unittest.TestCase):
         reloaded = self._post_json("/api/curriculum/reload", {"profile": created["state"]["profile"]["id"]})
         self.assertEqual(len(reloaded["curriculum"]["units"]), 4)
 
+    def test_split_sfx_vs_voice_metrics_and_early_metrics_race_condition(self):
+        created = self._post_json("/api/profile", {"op": "create", "name": "团团", "preset": "immersion_toddler"})
+        pid = created["state"]["profile"]["id"]
+        warm_res = self._post_json("/api/warm", {})
+        self.assertTrue(warm_res["ok"])
+
+        turn_id = "race-metrics-turn-1"
+
+        def fake_stream_turn(user_text, ctx):
+            yield ("early_sfx", "dog_bark")
+            # Simulate client receiving early audio_pcm and POSTing /api/metrics BEFORE Brain finishes & commits turn!
+            self._post_json(
+                "/api/metrics",
+                {
+                    "profile": pid,
+                    "turn": turn_id,
+                    "metrics": {
+                        "vad_endpoint_ms": 820.0,
+                        "client_first_sfx_ms": 760.0,
+                        "client_first_voice_ms": 1480.0,
+                        "user_silence_to_voice_ms": 2325.0,
+                    },
+                },
+            )
+            yield ("sentence", "[SFX:dog_bark] 哇，小狗！")
+            yield ("sentence", "狗狗汪汪！")
+            yield ("done", "哇，小狗！ 狗狗汪汪！", {"move": "expose_in_context", "sfx_played": ["dog_bark"], "audio_script": "[SFX:dog_bark] 哇，小狗！ 狗狗汪汪！"}, {"source": "openai_stream", "brain_ms": 910.0})
+
+        with patch("server.brain.stream_turn", side_effect=fake_stream_turn), patch(
+            "server.speech.stream_tts_pcm", side_effect=lambda *a, **kw: iter([b"\x12\x00" * 60])
+        ):
+            events = self._post_ndjson(
+                "/api/turn",
+                {"profile": pid, "turn": turn_id, "text": "小狗", "want_audio": True},
+            )
+
+        pcm_events = [e for e in events if e["type"] == "audio_pcm"]
+        sfx_pcms = [e for e in pcm_events if e.get("audio_kind") == "sfx"]
+        voice_pcms = [e for e in pcm_events if e.get("audio_kind") == "voice"]
+        # Leading SFX emitted exactly once (not duplicated when segment 0 ran!) + 2 voice segments
+        self.assertEqual(len(sfx_pcms), 1)
+        self.assertEqual(len(voice_pcms), 2)
+
+        traces = self._get(f"/api/state/{pid}")["traces"]
+        tr = next(t for t in traces if t["id"] == turn_id)
+        timing = tr["timing"]
+        # Both early client metrics AND server split metrics survived the pre-commit race!
+        self.assertEqual(timing["vad_endpoint_ms"], 820.0)
+        self.assertEqual(timing["client_first_sfx_ms"], 760.0)
+        self.assertEqual(timing["client_first_voice_ms"], 1480.0)
+        self.assertEqual(timing["user_silence_to_voice_ms"], 2325.0)
+        self.assertIn("server_first_sfx_ms", timing)
+        self.assertIn("server_first_voice_ms", timing)
+
 
 if __name__ == "__main__":
     unittest.main()

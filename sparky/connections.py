@@ -39,7 +39,9 @@ class IdlePool:
         with self.lock:
             kept = []
             for saved, stamp, conn in self.idle:
-                if now - stamp > self.ttl:
+                sock = getattr(conn, "sock", None)
+                dead_fd = isinstance(sock, socket.socket) and sock.fileno() < 0
+                if now - stamp > self.ttl or dead_fd:
                     try:
                         conn.close()
                     except Exception:
@@ -76,8 +78,9 @@ class IdlePool:
             return sum(saved == key and now - stamp <= self.ttl for saved, stamp, _ in self.idle)
 
 
-http_pool = IdlePool(limit=6, ttl=45.0)
-speech_pool = IdlePool(limit=4, ttl=90.0)
+http_pool = IdlePool(limit=6, ttl=90.0)
+speech_pool = IdlePool(limit=4, ttl=210.0)
+asr_pool = IdlePool(limit=4, ttl=210.0)
 
 
 @contextmanager

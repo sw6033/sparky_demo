@@ -323,17 +323,28 @@ def synthesize_wav(key: str, text: str) -> bytes:
 
 _warm_lock = threading.Lock()
 _warming: set[str] = set()
-_last_warm: dict[str, float] = {}
+_last_http_warm: dict[str, float] = {}
 
 
 def warm(key: str) -> None:
     if not key:
         return
+    is_http_tts = os.getenv("SPARKY_TTS_BACKEND", "realtime") == "http"
+    model = os.getenv("SPARKY_TTS_MODEL", TTS_MODEL)
+    voice = os.getenv("SPARKY_TTS_VOICE", DEFAULT_VOICE)
+    pool_key = (key, model, voice)
+    missing_ws = 0 if is_http_tts else max(0, 2 - connections.speech_pool.available(pool_key))
+    now = time.monotonic()
+
     with _warm_lock:
-        if key in _warming or time.monotonic() - _last_warm.get(key, 0.0) < 25.0:
+        if key in _warming:
+            return
+        need_http = (now - _last_http_warm.get(key, 0.0)) >= 25.0
+        if missing_ws <= 0 and not need_http:
             return
         _warming.add(key)
-        _last_warm[key] = time.monotonic()
+        if need_http:
+            _last_http_warm[key] = now
 
     def _warm_http() -> None:
         req = request.Request("https://api.openai.com/v1/models", method="HEAD", headers={"Authorization": f"Bearer {key}"})
@@ -341,11 +352,8 @@ def warm(key: str) -> None:
             resp.read()
 
     def _warm_ws() -> None:
-        if os.getenv("SPARKY_TTS_BACKEND", "realtime") == "http":
+        if is_http_tts:
             return
-        model = os.getenv("SPARKY_TTS_MODEL", TTS_MODEL)
-        voice = os.getenv("SPARKY_TTS_VOICE", DEFAULT_VOICE)
-        pool_key = (key, model, voice)
         ws = _open_realtime_tts(key, model, voice)
         try:
             deadline = time.monotonic() + 12.0
@@ -363,10 +371,11 @@ def warm(key: str) -> None:
 
     def _runner() -> None:
         try:
-            pool_key = (key, os.getenv("SPARKY_TTS_MODEL", TTS_MODEL), os.getenv("SPARKY_TTS_VOICE", DEFAULT_VOICE))
-            missing = max(0, 2 - connections.speech_pool.available(pool_key))
-            threads = [threading.Thread(target=_safe, args=(_warm_http,), daemon=True)]
-            for _ in range(missing):
+            current_missing = 0 if is_http_tts else max(0, 2 - connections.speech_pool.available(pool_key))
+            threads: list[threading.Thread] = []
+            if need_http:
+                threads.append(threading.Thread(target=_safe, args=(_warm_http,), daemon=True))
+            for _ in range(current_missing):
                 threads.append(threading.Thread(target=_safe, args=(_warm_ws,), daemon=True))
             for t in threads:
                 t.start()

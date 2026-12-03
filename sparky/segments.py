@@ -32,10 +32,11 @@ def split_sentences(text: str) -> list[str]:
     if tail:
         parts.append(tail)
 
-    # Merge ultra-short opener (or standalone [SFX:...] prefix) with the next sentence so prosody flows naturally.
+    # Merge standalone [SFX:...] prefix or 1-syllable interjection ("哇！", "Hi!") with the next clause,
+    # without delaying longer short sentences ("哇，小狗！", "Whoa, Leo!") from starting TTS immediately.
     while len(parts) > 1:
         first_clean, _ = sfx.extract_sfx_tags(parts[0])
-        if not first_clean or weighted_len(first_clean) <= 16:
+        if not first_clean or weighted_len(first_clean) <= 6:
             parts[:2] = [f"{parts[0]} {parts[1]}".strip()]
         else:
             break

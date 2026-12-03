@@ -97,10 +97,10 @@ class PcmStreamPlayer {
 
   enqueuePcmBase64(b64, sampleRate = 24000, segment = 0) {
     const ctx = this.ensureContext();
-    if (!ctx) return;
+    if (!ctx) return 0;
     const bin = atob(b64);
     const sampleCount = Math.floor(bin.length / 2);
-    if (sampleCount <= 0) return;
+    if (sampleCount <= 0) return 0;
 
     const floats = new Float32Array(sampleCount);
     for (let i = 0; i < sampleCount; i++) {
@@ -119,6 +119,7 @@ class PcmStreamPlayer {
     src.connect(this.analyser);
 
     const startAt = Math.max(ctx.currentTime + 0.025, this.scheduledEnd);
+    const playDelayMs = Math.round(Math.max(0, (startAt - ctx.currentTime) * 1000));
     this.scheduledEnd = startAt + audioBuf.duration;
     this.sources.add(src);
     this.segmentLastSource.set(segment, src);
@@ -147,6 +148,7 @@ class PcmStreamPlayer {
       }
     };
     src.start(startAt);
+    return playDelayMs;
   }
 
   markSegmentStreamDone(segment) {
@@ -194,13 +196,14 @@ class PcmStreamPlayer {
 }
 
 class VoiceController {
-  constructor({ player, onUtterance, onBargeIn, onMicLevel, onStateChange, onError }) {
+  constructor({ player, onUtterance, onBargeIn, onMicLevel, onStateChange, onError, onSpeechStart = () => {} }) {
     this.player = player;
     this.onUtterance = onUtterance;
     this.onBargeIn = onBargeIn;
     this.onMicLevel = onMicLevel;
     this.onStateChange = onStateChange;
     this.onError = onError;
+    this.onSpeechStart = onSpeechStart;
 
     this.handsFree = true;
     this.endpointOverrideMs = null;
@@ -243,6 +246,7 @@ class VoiceController {
 
     this.active = true;
     this.onStateChange("listening");
+    this.onSpeechStart("mic_open");
 
     if (this.handsFree) {
       this._beginSegmentRecorder(false);
@@ -286,7 +290,10 @@ class VoiceController {
 
       const now = Date.now();
       if (rms > speechThreshold) {
-        if (!this.speechStartedAt) this.speechStartedAt = now;
+        if (!this.speechStartedAt) {
+          this.speechStartedAt = now;
+          this.onSpeechStart("voice_onset");
+        }
         this.lastVoiceAt = now;
       } else {
         this.noiseFloor = 0.96 * this.noiseFloor + 0.04 * Math.min(rms, 0.02);

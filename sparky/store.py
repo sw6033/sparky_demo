@@ -74,6 +74,8 @@ class Store:
         self.default_dreamer = default_dreamer
         self._dream_lock = threading.RLock()
         self._dream_timers: dict[str, threading.Timer] = {}
+        self._metrics_lock = threading.Lock()
+        self._pending_metrics: dict[tuple[str, str], dict] = {}
         self._closed = False
 
         with self._conn() as db:
@@ -722,6 +724,9 @@ class Store:
                 "applied_observations": applied_obs,
                 "added_facts": added_facts,
             }
+            with self._metrics_lock:
+                early_metrics = self._pending_metrics.pop((pid, turn_id), {})
+            merged_timing = {**early_metrics, **(timing or {})}
             db.execute(
                 """
                 INSERT INTO turns(
@@ -745,7 +750,7 @@ class Store:
                     _dump(enriched_meta),
                     _dump(focus),
                     _dump(reply_obj),
-                    _dump(timing or {}),
+                    _dump(merged_timing),
                 ),
             )
             self._save(db, pid, state)
@@ -796,6 +801,12 @@ class Store:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute("SELECT timing_json FROM turns WHERE id = ? AND profile_id = ?", (turn_id, pid)).fetchone()
             if not row:
+                with self._metrics_lock:
+                    key = (pid, turn_id)
+                    self._pending_metrics[key] = {**self._pending_metrics.get(key, {}), **metrics}
+                    if len(self._pending_metrics) > 256:
+                        oldest = next(iter(self._pending_metrics))
+                        self._pending_metrics.pop(oldest, None)
                 return
             merged = {**json.loads(row["timing_json"]), **metrics}
             db.execute("UPDATE turns SET timing_json = ? WHERE id = ?", (_dump(merged), turn_id))
